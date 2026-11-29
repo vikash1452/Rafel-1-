@@ -132,7 +132,7 @@ class AIModelManager(
     private val _activeLiveModelId = MutableStateFlow(VoiceConfig.GEMINI_LIVE_MODEL)
     val activeLiveModelId: StateFlow<String> = _activeLiveModelId.asStateFlow()
 
-    private val _activeTextModelId = MutableStateFlow(AIModelRegistry.MODEL_GEMINI_3_5_FLASH_REST)
+    private val _activeTextModelId = MutableStateFlow(AIModelRegistry.MODEL_GEMINI_2_5_FLASH_REST)
     val activeTextModelId: StateFlow<String> = _activeTextModelId.asStateFlow()
 
     private val _connectionStatus = MutableStateFlow("READY")
@@ -295,8 +295,15 @@ class AIModelManager(
         }
 
         val preferredManual = when (taskType) {
-            ModelTaskType.LIVE_AUDIO -> prefs.getString(KEY_PINNED_LIVE_MODEL, VoiceConfig.GEMINI_LIVE_MODEL)
-            else -> prefs.getString(KEY_PINNED_TEXT_MODEL, AIModelRegistry.MODEL_GEMINI_3_5_FLASH_REST)
+            ModelTaskType.LIVE_AUDIO -> AIModelRegistry.sanitizeSupportedModelId(
+                prefs.getString(KEY_PINNED_LIVE_MODEL, VoiceConfig.GEMINI_LIVE_MODEL) ?: VoiceConfig.GEMINI_LIVE_MODEL,
+                ModelProviderType.GEMINI_LIVE_WS
+            )
+            else -> AIModelRegistry.sanitizeSupportedModelId(
+                prefs.getString(KEY_PINNED_TEXT_MODEL, AIModelRegistry.MODEL_GEMINI_2_5_FLASH_REST)
+                    ?: AIModelRegistry.MODEL_GEMINI_2_5_FLASH_REST,
+                ModelProviderType.GEMINI_REST_API
+            )
         }
 
         val decision = router.routeRequest(
@@ -775,7 +782,12 @@ class AIModelManager(
                             putJsonObject("speechConfig") {
                                 putJsonObject("voiceConfig") {
                                     putJsonObject("prebuiltVoiceConfig") {
-                                        put("voiceName", VoiceConfig.GEMINI_VOICE_NAME)
+                                        val compatibleVoiceName = if (model.modelId.contains("2.0")) {
+                                            "Leda"
+                                        } else {
+                                            VoiceConfig.GEMINI_VOICE_NAME
+                                        }
+                                        put("voiceName", compatibleVoiceName)
                                     }
                                 }
                             }

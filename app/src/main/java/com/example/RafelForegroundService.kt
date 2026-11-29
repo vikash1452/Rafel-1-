@@ -27,7 +27,6 @@ import com.example.voice.MicrophoneManager
 import com.example.voice.ProactiveConversationManager
 import com.example.voice.RafelLogger
 import com.example.voice.RafelVoiceState
-import com.example.voice.SpeechTranscriptionManager
 import com.example.voice.UserTurnManager
 import com.example.voice.VoiceActivityDetector
 import com.example.voice.VoiceConfig
@@ -45,7 +44,7 @@ import kotlinx.coroutines.launch
  * Coordinates the pure online real-time voice pipeline:
  * - MicrophoneManager (16kHz audio capture with AEC/NS)
  * - VoiceActivityDetector (VAD with pre-roll buffering & barge-in detection)
- * - LiveSessionManager (Gemini Live WebSocket streaming on models/gemini-3.8-live)
+ * - LiveSessionManager (Gemini Live WebSocket streaming on models/gemini-2.5-flash-native-audio-preview-12-2025)
  * - AudioPlaybackManager (24kHz progressive PCM audio output with AudioFocus & cancellation)
  * - Centralized Voice State Machine (Single source of truth)
  */
@@ -65,8 +64,6 @@ class RafelForegroundService : Service() {
         private set
 
     lateinit var aiBackendManager: AiBackendManager
-        private set
-    lateinit var speechTranscriptionManager: SpeechTranscriptionManager
         private set
     val userTurnManager = UserTurnManager()
     private var currentActiveTurnId: Long = 0L
@@ -141,14 +138,6 @@ class RafelForegroundService : Service() {
             geminiKeyProvider = { getGeminiApiKey() }
         )
 
-        // Initialize Speech Transcription Manager for STT
-        speechTranscriptionManager = SpeechTranscriptionManager(
-            context = this,
-            userTurnManager = userTurnManager
-        ).apply {
-            initialize()
-        }
-
         // 1. Audio Playback Manager (Outputs Gemini Live speech at 24kHz)
         playbackManager = AudioPlaybackManager(
             context = this,
@@ -188,7 +177,7 @@ class RafelForegroundService : Service() {
             }
         )
 
-        // 2. Gemini Live Session Manager (models/gemini-3.8-live)
+        // 2. Gemini Live Session Manager (models/gemini-2.5-flash-native-audio-preview-12-2025)
         liveSessionManager = LiveSessionManager(
             context = this,
             toolEngine = toolEngine,
@@ -290,13 +279,18 @@ class RafelForegroundService : Service() {
                 liveSessionManager.onTurnAudioStart()
                 playbackManager.flushPriorTurnAudio(liveSessionManager.getCurrentGenerationId())
                 if (!_isMicMuted.value && liveSessionManager.isConnected()) {
-                    preRollChunks.forEach { chunk ->
+                    // Send preceding pre-roll chunks (excluding the final triggering frame,
+                    // which VAD dispatches immediately via onSpeechChunk).
+                    val priorPreRoll = if (preRollChunks.size > 1) preRollChunks.dropLast(1) else emptyList()
+                    priorPreRoll.forEach { chunk ->
                         liveSessionManager.sendAudioData(chunk, chunk.size)
                     }
                 }
             },
-            onSpeechChunk = { _, _ ->
-                // Audio is streamed continuously from onAudioChunkRead
+            onSpeechChunk = { chunk, length ->
+                if (!_isMicMuted.value && liveSessionManager.isConnected()) {
+                    liveSessionManager.sendAudioData(chunk, length)
+                }
             },
             onSpeechEnd = {
                 _visualizerAmplitude.value = 0f
@@ -331,12 +325,11 @@ class RafelForegroundService : Service() {
                         }
                     }
                 } else {
-                    RafelLogger.logVad("Speech ended but Rafel is already speaking. Preserving AI_SPEAKING.")
+                    RafelLogger.logDiagnostic("Speech ended but Rafel is already speaking. Preserving AI_SPEAKING.")
                 }
             },
             onBargeInDetected = {
                 android.util.Log.i("RAFEL-DIAGNOSTIC", "BARGE_IN_DETECTED: user interrupted playback")
-                RafelLogger.logLive("[BARGE_IN] instant user speech detected -> halting playback")
                 RafelLogger.logInterruption("Instant barge-in detected. Stopping AI voice immediately.")
                 if (::proactiveManager.isInitialized) {
                     proactiveManager.onUserSpeechStarted()
@@ -356,12 +349,6 @@ class RafelForegroundService : Service() {
                         playbackManager.isSpeaking()
                 val isWaiting = _currentState.value == RafelVoiceState.WAITING_FOR_AI
                 vadEngine.processFrame(buffer, length, isSpeaking, isWaiting)
-
-                // Continuous audio streaming into Gemini Live while user is speaking or listening
-                // Never stream ambient mic audio while WAITING_FOR_AI or AI_SPEAKING so proactive/model turns are not interrupted by mic noise
-                if (!isSpeaking && !isWaiting && !_isMicMuted.value && liveSessionManager.isConnected()) {
-                    liveSessionManager.sendAudioData(buffer, length)
-                }
             },
             onError = { errorMsg ->
                 RafelLogger.logError("Microphone error: $errorMsg")
@@ -455,11 +442,6 @@ class RafelForegroundService : Service() {
             }
 
             _currentState.value = newState
-            if (newState == RafelVoiceState.AI_SPEAKING) {
-                RafelLogger.trace9UiStateSpeaking()
-            } else if (newState == RafelVoiceState.IDLE || newState == RafelVoiceState.LISTENING) {
-                RafelLogger.trace11UiStateIdle()
-            }
             if (newState == RafelVoiceState.LISTENING &&
                 ::proactiveManager.isInitialized &&
                 !proactiveManager.isScheduled() &&
@@ -671,7 +653,7 @@ class RafelForegroundService : Service() {
     }
 
     fun reconnectSession() {
-        RafelLogger.logLiveReconnect()
+        RafelLogger.logDiagnostic("Reconnecting Gemini Live session...")
         vadEngine.reset()
         playbackManager.interruptAndFlush()
         liveSessionManager.stopSession()
@@ -717,9 +699,6 @@ class RafelForegroundService : Service() {
         }
         if (::liveSessionManager.isInitialized) {
             liveSessionManager.stopSession()
-        }
-        if (::speechTranscriptionManager.isInitialized) {
-            speechTranscriptionManager.destroy()
         }
         serviceJob.cancel()
     }

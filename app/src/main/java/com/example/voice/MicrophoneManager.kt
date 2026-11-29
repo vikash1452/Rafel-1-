@@ -44,7 +44,7 @@ class MicrophoneManager(
     fun setMuted(muted: Boolean) {
         val wasMuted = isMuted.getAndSet(muted)
         if (wasMuted != muted) {
-            RafelLogger.logMic("Microphone muted changed: $wasMuted -> $muted")
+            RafelLogger.logDiagnostic("Microphone muted changed: $wasMuted -> $muted")
             if (muted) {
                 onAmplitudeChanged?.invoke(0f)
             }
@@ -56,7 +56,7 @@ class MicrophoneManager(
     @Synchronized
     fun start(): Boolean {
         if (isRecording.get()) {
-            RafelLogger.logMic("Microphone is already active.")
+            RafelLogger.logDiagnostic("Microphone is already active.")
             return true
         }
 
@@ -113,10 +113,7 @@ class MicrophoneManager(
             isRecording.set(true)
             RafelLiveDiagnostics.micStarted.value = true
             RafelLiveDiagnostics.log("MIC_STARTED")
-            RafelLogger.trackMicStart()
-            RafelLogger.logRafelVoice("MIC_STARTED", "sampleRate=16000 channels=1 encoding=PCM_16BIT")
-            RafelLogger.logVoice("microphone started (16kHz, mono)")
-            RafelLogger.logMic("Microphone started recording at ${VoiceConfig.SAMPLE_RATE_IN}Hz.")
+            RafelLogger.logDiagnostic("Microphone started recording at ${VoiceConfig.SAMPLE_RATE_IN}Hz (16-bit PCM mono).")
 
             launchReadLoop(record)
             return true
@@ -140,7 +137,7 @@ class MicrophoneManager(
                 val devType = getDeviceTypeName(device?.type)
                 val devName = device?.productName?.toString() ?: "Default Builtin Mic"
                 val devId = device?.id ?: 0
-                RafelLogger.logInputDevice(type = devType, name = devName, id = devId)
+                RafelLogger.logDiagnostic("Input device: type=$devType name=$devName id=$devId")
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     record.addOnRoutingChangedListener({ audRec ->
@@ -148,14 +145,14 @@ class MicrophoneManager(
                         val rType = getDeviceTypeName(rDevice?.type)
                         val rName = rDevice?.productName?.toString() ?: "Unknown"
                         val rId = rDevice?.id ?: 0
-                        RafelLogger.logInputDevice(type = rType, name = rName, id = rId)
+                        RafelLogger.logDiagnostic("Input device changed: type=$rType name=$rName id=$rId")
                     }, null)
                 }
-            } catch (e: Exception) {
-                RafelLogger.logInputDevice(type = "BUILTIN_MIC", name = "Default Builtin Mic", id = 0)
+            } catch (_: Exception) {
+                RafelLogger.logDiagnostic("Input device: BUILTIN_MIC (Default Builtin Mic)")
             }
         } else {
-            RafelLogger.logInputDevice(type = "BUILTIN_MIC", name = "Default Builtin Mic", id = 0)
+            RafelLogger.logDiagnostic("Input device: BUILTIN_MIC (Default Builtin Mic)")
         }
     }
 
@@ -187,9 +184,6 @@ class MicrophoneManager(
                             if (abs > maxAmp) maxAmp = abs
                         }
                         val currentlyMuted = isMuted.get()
-                        if (maxAmp == 0) {
-                            kotlinx.coroutines.delay(20)
-                        }
                         if (currentlyMuted) {
                             // When muted, drop active conversation audio chunks and report zero amplitude
                             onAmplitudeChanged?.invoke(0f)
@@ -198,9 +192,9 @@ class MicrophoneManager(
                             val normAmp = (maxAmp / 16000f).coerceIn(0f, 1f)
                             onAmplitudeChanged?.invoke(normAmp)
 
-                            if (maxAmp > 0) {
-                                onAudioChunkRead(buffer, readResult)
-                            }
+                            // Always forward unmuted PCM chunks (including digital zero silence)
+                            // so VoiceActivityDetector detects silence timeout and fires onSpeechEnd().
+                            onAudioChunkRead(buffer, readResult)
                         }
                     } else if (readResult == AudioRecord.ERROR_INVALID_OPERATION || readResult == AudioRecord.ERROR_BAD_VALUE) {
                         RafelLogger.logError("AudioRecord read error code: $readResult")
@@ -209,7 +203,7 @@ class MicrophoneManager(
                     RafelLogger.logError("Error in microphone read loop", e)
                 }
             }
-            RafelLogger.logMic("Microphone read loop finished.")
+            RafelLogger.logDiagnostic("Microphone read loop finished.")
         }
     }
 
@@ -218,13 +212,13 @@ class MicrophoneManager(
             if (AcousticEchoCanceler.isAvailable()) {
                 echoCanceler = AcousticEchoCanceler.create(audioSessionId)?.apply {
                     enabled = true
-                    RafelLogger.logMic("AcousticEchoCanceler enabled.")
+                    RafelLogger.logDiagnostic("AcousticEchoCanceler enabled.")
                 }
             }
             if (NoiseSuppressor.isAvailable()) {
                 noiseSuppressor = NoiseSuppressor.create(audioSessionId)?.apply {
                     enabled = true
-                    RafelLogger.logMic("NoiseSuppressor enabled.")
+                    RafelLogger.logDiagnostic("NoiseSuppressor enabled.")
                 }
             }
         } catch (e: Exception) {
@@ -241,7 +235,7 @@ class MicrophoneManager(
 
         try {
             audioRecord?.stop()
-            RafelLogger.logMic("Microphone stopped.")
+            RafelLogger.logDiagnostic("Microphone stopped.")
         } catch (e: Exception) {
             RafelLogger.logError("Error stopping AudioRecord", e)
         } finally {

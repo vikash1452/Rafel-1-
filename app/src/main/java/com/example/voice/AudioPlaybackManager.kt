@@ -244,6 +244,70 @@ class AudioPlaybackManager(
         }
     }
 
+    private var previousAudioMode: Int? = null
+    private var communicationModeConfigured = false
+
+    private fun ensureCommunicationRouting() {
+        try {
+            if (!communicationModeConfigured) {
+                previousAudioMode = audioManager.mode
+                if (audioManager.mode != AudioManager.MODE_IN_COMMUNICATION) {
+                    audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+                }
+                communicationModeConfigured = true
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val devices = audioManager.availableCommunicationDevices
+                val externalHeadset = devices.firstOrNull { dev ->
+                    dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                        dev.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                        dev.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                }
+                val speaker = devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                val preferred = externalHeadset ?: speaker
+                if (preferred != null) {
+                    audioManager.setCommunicationDevice(preferred)
+                }
+            } else {
+                val hasExternalHeadset = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { dev ->
+                        dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                            dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                            dev.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                            dev.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                            dev.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                    }
+                } else {
+                    @Suppress("DEPRECATION")
+                    audioManager.isWiredHeadsetOn || audioManager.isBluetoothScoOn || audioManager.isBluetoothA2dpOn
+                }
+                @Suppress("DEPRECATION")
+                audioManager.isSpeakerphoneOn = !hasExternalHeadset
+            }
+        } catch (e: Exception) {
+            RafelLogger.logDiagnostic("Communication routing setup skipped/fallback: ${e.message}")
+        }
+    }
+
+    private fun restoreCommunicationRouting() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                audioManager.clearCommunicationDevice()
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.isSpeakerphoneOn = false
+            }
+            if (communicationModeConfigured) {
+                previousAudioMode?.let { audioManager.mode = it }
+                communicationModeConfigured = false
+                previousAudioMode = null
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     private fun createAudioTrack(): AudioTrack? {
         return try {
             val minBufSize = AudioTrack.getMinBufferSize(
@@ -257,10 +321,11 @@ class AudioPlaybackManager(
                 VoiceConfig.AUDIOTRACK_BUFFER_BYTES
             }
 
+            // USAGE_VOICE_COMMUNICATION aligns AudioTrack with VOICE_COMMUNICATION AudioRecord
+            // so Android's hardware AcousticEchoCanceler (AEC) receives the exact far-end reference.
             val attributes = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .setLegacyStreamType(AudioManager.STREAM_MUSIC)
                 .build()
 
             val format = android.media.AudioFormat.Builder()
@@ -304,15 +369,16 @@ class AudioPlaybackManager(
     }
 
     private fun ensureSpeakerOutput() {
+        ensureCommunicationRouting()
         try {
-            val currentVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            val currentVol = audioManager.getStreamVolume(AudioManager.STREAM_VOICE_CALL)
+            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)
             if (currentVol == 0 && maxVol > 0) {
-                val targetVol = (maxVol * 0.70).toInt().coerceAtLeast(1)
-                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                val targetVol = (maxVol * 0.75).toInt().coerceAtLeast(1)
+                audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, targetVol, 0)
             }
         } catch (e: Exception) {
-            RafelLogger.logError("Error ensuring speaker volume", e)
+            RafelLogger.logError("Error ensuring voice communication speaker volume", e)
         }
     }
 
@@ -323,7 +389,7 @@ class AudioPlaybackManager(
                 val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                     .setAudioAttributes(
                         AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                             .build()
                     )
@@ -335,7 +401,7 @@ class AudioPlaybackManager(
                 @Suppress("DEPRECATION")
                 audioManager.requestAudioFocus(
                     audioFocusChangeListener,
-                    AudioManager.STREAM_MUSIC,
+                    AudioManager.STREAM_VOICE_CALL,
                     AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
                 )
             }
@@ -516,9 +582,9 @@ class AudioPlaybackManager(
     }
 
     fun getAudioHardwareReport(): String {
-        val musicVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-        val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-        return "AudioTrack: ${getAudioTrackStateString()} (${getAudioTrackPlayStateString()}), Volume: $musicVol/$maxVol"
+        val voiceVol = audioManager.getStreamVolume(AudioManager.STREAM_VOICE_CALL)
+        val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)
+        return "AudioTrack: ${getAudioTrackStateString()} (${getAudioTrackPlayStateString()}), Volume: $voiceVol/$maxVol"
     }
 
     @Synchronized
@@ -526,6 +592,7 @@ class AudioPlaybackManager(
         isLoopRunning.set(false)
         playbackThread?.interrupt()
         interruptAndFlush()
+        restoreCommunicationRouting()
         try {
             lipSyncExecutor.shutdownNow()
         } catch (_: Exception) {}

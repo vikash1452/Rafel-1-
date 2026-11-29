@@ -1,8 +1,6 @@
 package com.example.tools
 
-import com.example.voice.RafelLogger
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonPrimitive
+import java.text.Normalizer
 import java.util.Locale
 
 enum class AssistantIntent {
@@ -41,15 +39,14 @@ data class SemanticIntentResult(
 /**
  * Authoritative centralized intent routing layer for Rafel.
  *
- * Pipeline:
- * MIC -> Gemini Live -> USER TRANSCRIPT / SEMANTIC INTENT -> AssistantIntentRouter -> CONVERSATION OR TOOL REQUEST -> ToolSafetyGate -> ToolExecutionEngine -> Android action
- *
  * Enforces:
  * 1. Default rule: NORMAL CONVERSATION. Tools are exceptional.
- * 2. Greetings and casual statements NEVER trigger tools.
+ * 2. Greetings and casual statements (English, Hinglish, and Hindi Devanagari) NEVER trigger tools.
  * 3. Strict semantic validation for Calls, WhatsApp, SMS, Screen Share, YouTube search, and App Launch.
  */
 object AssistantIntentRouter {
+
+    private const val TARGET_CHARS = "a-z0-9\\u0900-\\u097F\\s"
 
     private val GREETING_PHRASES = listOf(
         "hello", "hi", "hey", "good morning", "good afternoon", "good evening",
@@ -57,7 +54,12 @@ object AssistantIntentRouter {
         "kaise ho", "are you there", "are you listening", "sun rahi ho", "sun rahe ho",
         "what's up", "whats up", "kya chal raha", "namaste", "namaskar", "shubh prabhat",
         "kuch bolo", "bolo", "tell me a joke", "what can you do", "who are you",
-        "kya ho raha hai", "suno", "rafel suno"
+        "kya ho raha hai", "suno", "rafel suno",
+        // Devanagari greetings
+        "नमस्ते", "नमस्कार", "हेलो", "हाय", "हे", "गुड मॉर्निंग", "गुड इवनिंग", "गुड नाइट",
+        "शुभ प्रभात", "कैसे हो", "कैसी हो", "कैसा है", "क्या हाल", "क्या हाल है",
+        "क्या चल रहा है", "क्या हो रहा है", "सुन रही हो", "सुन रहे हो", "सुनो", "राफेल सुनो",
+        "कुछ बोलो", "बोलो", "तुम कौन हो"
     )
 
     private val CASUAL_STATEMENTS = listOf(
@@ -65,12 +67,32 @@ object AssistantIntentRouter {
         "rahul is here", "mom is here", "main rahul se mila", "rahul ko jaanta hai",
         "rahul aa gaya", "rahul kaisa hai", "main rahul ko jaanta hoon", "aaj main busy hoon",
         "phone charge ho raha hai", "battery kam hai", "kaisa laga", "achha hai",
-        "theek hai", "kuch nahi", "sab theek hai", "nothing", "just chilling"
+        "theek hai", "kuch nahi", "sab theek hai", "nothing", "just chilling",
+        "rahul ghar par hai", "amit ghar par hai",
+        // Devanagari casual statements
+        "और बताओ", "मैं ठीक हूँ", "मैं ठीक हूं", "मुझे अच्छा लगा",
+        "राहुल घर पर है", "राहुल यहीं है", "राहुल आ गया", "राहुल चला गया",
+        "राहुल कैसा है", "राहुल अच्छा है", "मम्मी यहीं हैं", "मम्मी घर पर हैं",
+        "मैं राहुल से मिला", "मैं राहुल को जानता हूँ", "मैं राहुल को जानता हूं",
+        "आज मैं बिजी हूँ", "आज मैं बिजी हूं", "फोन चार्ज हो रहा है", "फ़ोन चार्ज हो रहा है",
+        "बैटरी कम है", "अच्छा है", "ठीक है", "कुछ नहीं", "सब ठीक है"
     )
 
-    /**
-     * Parses the user transcript and classifies semantic intent.
-     */
+    private val GREETING_ACTION_GUARD_WORDS = listOf(
+        "call", "phone", "dial", "whatsapp", "open", "kholo", "search", "bhejo", "likho", "chalao",
+        "कॉल", "फोन", "फ़ोन", "डायल", "व्हाट्सएप", "व्हाट्सऐप", "खोलो", "सर्च", "भेजो", "लिखो", "चलाओ", "लगाओ"
+    )
+
+    private val CONVERSATIONAL_PREFIXES = listOf(
+        "hey rafel ", "hi rafel ", "ok rafel ", "okay rafel ", "rafel please ", "rafel ",
+        "अरे राफेल ", "राफेल सुनो ", "सुनो राफेल ", "राफेल प्लीज ", "राफेल ",
+        "sunoo ", "suno ", "सुनो ", "अरे ", "please ", "प्लीज ", "प्लीज़ ", "zara ", "जरा ", "ज़रा ", "kripya ", "कृपया "
+    )
+
+    private val CONVERSATIONAL_SUFFIXES = listOf(
+        " please", " rafel", " प्लीज", " प्लीज़", " राफेल", " कृपया", " यार", " जरा", " ज़रा"
+    )
+
     fun classifyIntent(userTranscript: String?): SemanticIntentResult {
         if (userTranscript.isNullOrBlank()) {
             return SemanticIntentResult(
@@ -83,14 +105,20 @@ object AssistantIntentRouter {
             )
         }
 
-        val raw = userTranscript.trim()
+        val raw = Normalizer.normalize(userTranscript.trim(), Normalizer.Form.NFC)
         val lower = raw.lowercase(Locale.ROOT)
-        val clean = lower.replace(Regex("[^a-z0-9\\s]"), " ").replace(Regex("\\s+"), " ").trim()
+        // Preserve Latin letters/digits, Devanagari block (\u0900-\u097F), and spaces.
+        val clean = lower.replace(Regex("[^a-z0-9\\u0900-\\u097F\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
 
-        // 1. Personal naming / memory (e.g. "call me Rahul", "mujhe Rahul bulao")
+        // 1. Personal naming / memory (e.g. "call me Rahul", "mujhe Rahul bulao", "मेरा नाम राहुल")
         if (clean.startsWith("call me ") || clean.contains(" call me ") ||
-            clean.startsWith("call me by ") || clean.contains("mujhe ") && clean.contains("bulao") ||
-            clean.startsWith("mera naam ") || clean.contains("mera naam ")
+            clean.startsWith("call me by ") ||
+            (clean.contains("mujhe ") && clean.contains("bulao")) ||
+            (clean.contains("मुझे ") && clean.contains("बुलाओ")) ||
+            clean.startsWith("mera naam ") || clean.contains("mera naam ") ||
+            clean.startsWith("मेरा नाम ") || clean.contains("मेरा नाम ")
         ) {
             val name = extractNameFromCallMe(clean)
             return SemanticIntentResult(
@@ -103,7 +131,7 @@ object AssistantIntentRouter {
             )
         }
 
-        // 2. Pure Greetings & Casual Queries
+        // 2. Pure Greetings & Casual Queries (checked before stripping "rafel"/wake words)
         if (isPureGreeting(clean)) {
             return SemanticIntentResult(
                 intent = AssistantIntent.GREETING,
@@ -127,8 +155,11 @@ object AssistantIntentRouter {
             )
         }
 
+        // Strip optional conversational filler ("Hey Rafel ...", "राफेल जरा ...", "... please") for command matching
+        val commandClean = stripConversationalFillers(clean)
+
         // 4. Stop speaking / pause listening command
-        if (isStopCommand(clean)) {
+        if (isStopCommand(clean) || isStopCommand(commandClean)) {
             return SemanticIntentResult(
                 intent = AssistantIntent.STOP_LISTENING,
                 explicitAction = true,
@@ -140,7 +171,12 @@ object AssistantIntentRouter {
         }
 
         // 4B. Action Confirmation / Cancellation
-        if (clean in listOf("yes", "proceed", "haan", "haan proceed karo", "confirm", "theek hai call karo", "bhej do", "sure", "okay call")) {
+        val confirmPhrases = listOf(
+            "yes", "proceed", "haan", "haan proceed karo", "confirm", "theek hai call karo",
+            "bhej do", "sure", "okay call",
+            "हाँ", "हां", "हाँ करो", "हां करो", "ठीक है कॉल करो", "भेज दो", "कन्फर्म", "आगे बढ़ो"
+        )
+        if (commandClean in confirmPhrases || clean in confirmPhrases) {
             return SemanticIntentResult(
                 intent = AssistantIntent.CONFIRM_ACTION,
                 explicitAction = true,
@@ -150,7 +186,12 @@ object AssistantIntentRouter {
                 reason = "Confirmed pending sensitive action"
             )
         }
-        if (clean in listOf("no", "cancel", "nahi", "mat karo", "stop", "ruk jao", "cancel karo", "don't call", "dont send")) {
+
+        val cancelPhrases = listOf(
+            "no", "cancel", "nahi", "mat karo", "stop", "ruk jao", "cancel karo", "don't call", "dont send",
+            "नहीं", "मत करो", "रुक जाओ", "कैंसल", "कैंसल करो", "बंद करो", "मत भेजो"
+        )
+        if (commandClean in cancelPhrases || clean in cancelPhrases) {
             return SemanticIntentResult(
                 intent = AssistantIntent.CANCEL_ACTION,
                 explicitAction = true,
@@ -162,76 +203,40 @@ object AssistantIntentRouter {
         }
 
         // 5. Screen Sharing Commands
-        val screenShareResult = matchScreenShare(clean, raw)
-        if (screenShareResult != null) {
-            return screenShareResult
-        }
+        matchScreenShare(commandClean, raw)?.let { return it }
 
         // 6. YouTube Search
-        val ytSearchResult = matchYouTubeSearch(clean, raw)
-        if (ytSearchResult != null) {
-            return ytSearchResult
-        }
+        matchYouTubeSearch(commandClean, raw)?.let { return it }
 
-        // 6B. Read Messages Aloud (e.g. "Instagram par kya message aaya hai", "mere naye messages padho", "Telegram notification padho")
-        val readMsgResult = matchReadMessages(clean, raw)
-        if (readMsgResult != null) {
-            return readMsgResult
-        }
+        // 6B. Read Messages Aloud
+        matchReadMessages(commandClean, raw)?.let { return it }
 
         // 6C. Explain Message Meaning
-        val explainResult = matchExplainMessage(clean, raw)
-        if (explainResult != null) {
-            return explainResult
-        }
+        matchExplainMessage(commandClean, raw)?.let { return it }
 
-        // 6D. Multi-app message compose (e.g. "Instagram par Rahul ko message draft karo", "Telegram par Neha ko message likho")
-        val multiAppResult = matchMultiAppCompose(clean, raw)
-        if (multiAppResult != null) {
-            return multiAppResult
-        }
+        // 6D. Multi-app message compose
+        matchMultiAppCompose(commandClean, raw)?.let { return it }
 
-        // 7. WhatsApp Messaging (e.g. "Amit ko WhatsApp message bhejo")
-        val waResult = matchWhatsAppMessaging(clean, raw)
-        if (waResult != null) {
-            return waResult
-        }
+        // 7. WhatsApp Messaging
+        matchWhatsAppMessaging(commandClean, raw)?.let { return it }
 
-        // 8. SMS Messaging (e.g. "Mummy ko message likho: main ghar aa raha hoon")
-        val smsResult = matchSmsMessaging(clean, raw)
-        if (smsResult != null) {
-            return smsResult
-        }
+        // 8. SMS Messaging
+        matchSmsMessaging(commandClean, raw)?.let { return it }
 
         // 9. Email Dispatch
-        val emailResult = matchEmail(clean, raw)
-        if (emailResult != null) {
-            return emailResult
-        }
+        matchEmail(commandClean, raw)?.let { return it }
 
-        // 10. Open App (Checked before CallContact so "Phone kholo" or "Settings kholo" is never misclassified as a call)
-        val openAppResult = matchOpenApp(clean, raw)
-        if (openAppResult != null) {
-            return openAppResult
-        }
+        // 10. Open App (Checked before CallContact so "Phone kholo" or "फ़ोन खोलो" is not misclassified as a call)
+        matchOpenApp(commandClean, raw)?.let { return it }
 
-        // 11. Call Contact (e.g. "Amit ko call karo", "Papa ko phone lagao", "Call Rahul")
-        val callResult = matchCallContact(clean, raw)
-        if (callResult != null) {
-            return callResult
-        }
+        // 11. Call Contact
+        matchCallContact(commandClean, raw)?.let { return it }
 
         // 12. Hardware / Device Controls
-        val deviceResult = matchDeviceControl(clean)
-        if (deviceResult != null) {
-            return deviceResult
-        }
+        matchDeviceControl(commandClean)?.let { return it }
 
         // 13. Informational Questions
-        val questionResult = matchQuestion(clean, raw)
-        if (questionResult != null) {
-            return questionResult
-        }
+        matchQuestion(clean, raw)?.let { return it }
 
         // Default: Natural conversation / Chit-chat / Follow-up
         return SemanticIntentResult(
@@ -244,20 +249,44 @@ object AssistantIntentRouter {
         )
     }
 
+    private fun stripConversationalFillers(clean: String): String {
+        var result = clean
+        var changed = true
+        while (changed) {
+            changed = false
+            for (prefix in CONVERSATIONAL_PREFIXES) {
+                if (result.startsWith(prefix) && result.length > prefix.length) {
+                    result = result.removePrefix(prefix).trim()
+                    changed = true
+                }
+            }
+            for (suffix in CONVERSATIONAL_SUFFIXES) {
+                if (result.endsWith(suffix) && result.length > suffix.length) {
+                    result = result.removeSuffix(suffix).trim()
+                    changed = true
+                }
+            }
+        }
+        return result
+    }
+
     private fun isStopCommand(clean: String): Boolean {
         val stopPhrases = listOf(
             "chup", "chup ho jao", "chup raho", "chup ho ja", "shant", "shant raho",
             "so jao", "stop", "ruk jao", "quiet", "be quiet", "stop speaking",
-            "bolna band karo", "rafel chup ho jao", "rafel so jao", "rafel stop"
+            "bolna band karo", "rafel chup ho jao", "rafel so jao", "rafel stop",
+            "चुप", "चुप हो जाओ", "चुप रहो", "चुप हो जा", "शांत", "शांत रहो",
+            "सो जाओ", "रुक जाओ", "बोलना बंद करो", "राफेल चुप हो जाओ", "राफेल सो जाओ", "राफेल रुक जाओ"
         )
-        val stripped = clean.replace("rafel", "").trim()
+        val stripped = clean.replace("rafel", "").replace("राफेल", "").trim()
         return stopPhrases.any { clean == it || stripped == it || clean.startsWith("$it ") || clean.endsWith(" $it") }
     }
 
     private fun matchScreenShare(clean: String, raw: String): SemanticIntentResult? {
         val stopCommands = listOf(
             "stop screen share", "stop screen sharing", "stop sharing", "screen share band karo",
-            "screen share stop karo", "stop sharing screen", "screen sharing band karo"
+            "screen share stop karo", "stop sharing screen", "screen sharing band karo",
+            "स्क्रीन शेयर बंद करो", "स्क्रीन शेयरिंग बंद करो", "स्क्रीन शेयर रोको", "स्क्रीन शेयरिंग बंद कर दो"
         )
         if (stopCommands.any { clean == it || clean.contains(it) }) {
             return SemanticIntentResult(
@@ -272,7 +301,8 @@ object AssistantIntentRouter {
 
         val startCommands = listOf(
             "share screen with rafel", "share screen", "start screen share", "start screen sharing",
-            "screen share karo", "screen share start karo", "screen share shuru karo", "screen share chalu karo"
+            "screen share karo", "screen share start karo", "screen share shuru karo", "screen share chalu karo",
+            "स्क्रीन शेयर करो", "स्क्रीन शेयर कर दो", "स्क्रीन शेयर शुरू करो", "स्क्रीन शेयर चालू करो", "मेरी स्क्रीन शेयर करो"
         )
         if (startCommands.any { clean == it || clean.contains(it) }) {
             return SemanticIntentResult(
@@ -288,7 +318,9 @@ object AssistantIntentRouter {
         val describeCommands = listOf(
             "screen par kya hai", "screen par kya dikh raha hai", "meri screen dekho",
             "screen dekho", "what is on my screen", "what s on my screen", "whats on my screen",
-            "describe my screen", "read my screen", "look at my screen", "screen check karo"
+            "describe my screen", "read my screen", "look at my screen", "screen check karo",
+            "स्क्रीन पर क्या है", "स्क्रीन पर क्या दिख रहा है", "स्क्रीन पर क्या चल रहा है",
+            "मेरी स्क्रीन देखो", "स्क्रीन देखो", "स्क्रीन चेक करो", "स्क्रीन पढ़ो", "स्क्रीन बताओ"
         )
         if (describeCommands.any { clean == it || clean.contains(it) }) {
             return SemanticIntentResult(
@@ -312,7 +344,9 @@ object AssistantIntentRouter {
         )
         val questionWordsHi = listOf(
             "kya", "kyun", "kyon", "kaise", "kahan", "kab", "kaun", "kiska", "kisko",
-            "kitna", "kitne", "kitni", "batao", "bataiye"
+            "kitna", "kitne", "kitni", "batao", "bataiye",
+            "क्या", "क्यों", "कैसे", "कहाँ", "कहां", "कब", "कौन", "किसका", "किसको",
+            "कितना", "कितने", "कितनी", "बताओ", "बताइए"
         )
         val startsWithQ = questionWordsEn.any { clean.startsWith("$it ") || clean == it } ||
                 questionWordsHi.any { clean.startsWith("$it ") || clean == it }
@@ -336,15 +370,21 @@ object AssistantIntentRouter {
     private fun isPureGreeting(clean: String): Boolean {
         if (clean.isBlank()) return true
 
-        if (GREETING_PHRASES.any { clean == it || clean == "$it rafel" || clean == "rafel $it" }) {
+        if (GREETING_PHRASES.any {
+                clean == it ||
+                    clean == "$it rafel" || clean == "rafel $it" ||
+                    clean == "$it राफेल" || clean == "राफेल $it"
+            }
+        ) {
             return true
         }
 
-        if ((clean.startsWith("hello ") || clean.startsWith("hi ") || clean.startsWith("hey ") || clean.startsWith("namaste ")) &&
-            !clean.contains("call") && !clean.contains("phone") && !clean.contains("dial") &&
-            !clean.contains("whatsapp") && !clean.contains("open") && !clean.contains("kholo") &&
-            !clean.contains("search") && !clean.contains("bhejo") && !clean.contains("likho")
-        ) {
+        val startsWithGreetingWord = clean.startsWith("hello ") || clean.startsWith("hi ") ||
+            clean.startsWith("hey ") || clean.startsWith("namaste ") ||
+            clean.startsWith("हेलो ") || clean.startsWith("हाय ") ||
+            clean.startsWith("नमस्ते ") || clean.startsWith("नमस्कार ")
+
+        if (startsWithGreetingWord && GREETING_ACTION_GUARD_WORDS.none { clean.contains(it) }) {
             return true
         }
 
@@ -358,22 +398,26 @@ object AssistantIntentRouter {
 
         val nonActionPatterns = listOf(
             Regex("^[a-z]+\\s+(is here|is coming|came|went|is busy|called me earlier|messaged me)$"),
-            Regex("^[a-z]+\\s+(aa gaya|chala gaya|kaisa hai|kaisi hai|theek hai|se mila)$"),
-            Regex("^main\\s+[a-z]+\\s+(se mila|ko jaanta hoon|ko bataya)$")
+            Regex("^[a-z]+\\s+(aa gaya|chala gaya|kaisa hai|kaisi hai|theek hai|se mila|ghar par hai|yahan hai|yahi hai)$"),
+            Regex("^main\\s+[a-z]+\\s+(se mila|ko jaanta hoon|ko bataya)$"),
+            Regex("^[\\u0900-\\u097F]+\\s+(?:घर पर है|घर पर हैं|यहीं है|यहीं हैं|आ गया|आ गई|चला गया|चली गई|कैसा है|कैसी है|ठीक है|से मिला|से मिली)$"),
+            Regex("^मैं\\s+[\\u0900-\\u097F]+\\s+(?:से मिला|से मिली|को जानता हूँ|को जानता हूं|को जानती हूँ|को जानती हूं|को बताया)$")
         )
         return nonActionPatterns.any { it.matches(clean) }
     }
 
     private fun extractNameFromCallMe(clean: String): String? {
-        val pattern1 = Regex("(?:call me|mera naam|mujhe)\\s+([a-zA-Z]+)")
+        val pattern1 = Regex("(?:call me|mera naam|mujhe|मेरा नाम|मुझे)\\s+([a-zA-Z\\u0900-\\u097F]+)")
         val match = pattern1.find(clean)
         return match?.groupValues?.get(1)?.replaceFirstChar { it.uppercase() }
     }
 
     private fun matchCallContact(clean: String, raw: String): SemanticIntentResult? {
         // Exclude self-naming, greeting, and app open verbs
-        if (clean.contains("call me") || clean.contains("bulao") || clean.startsWith("hello") || clean.startsWith("hi ") ||
-            clean.contains("kholo") || clean.contains("open") || clean.contains("launch") || clean.contains("chalao")
+        if (clean.contains("call me") || clean.contains("bulao") || clean.contains("बुलाओ") ||
+            clean.startsWith("hello") || clean.startsWith("hi ") || clean.startsWith("नमस्ते") ||
+            clean.contains("kholo") || clean.contains("open") || clean.contains("launch") || clean.contains("chalao") ||
+            clean.contains("खोलो") || clean.contains("खोल दो") || clean.contains("चलाओ")
         ) {
             return null
         }
@@ -381,37 +425,53 @@ object AssistantIntentRouter {
         var contactTarget: String? = null
 
         // Pattern 1: English "call <target>", "dial <target>", "phone <target>", "ring <target>"
-        val enPattern = Regex("^(?:call|dial|phone|ring|make a call to|place a call to)\\s+([a-zA-Z0-9\\s]+?)(?:\\s+(?:please|now|on sim \\d+))?$")
-        val enMatch = enPattern.find(clean)
-        if (enMatch != null) {
-            contactTarget = enMatch.groupValues[1].trim()
+        val enPattern = Regex("^(?:call|dial|phone|ring|make a call to|place a call to)\\s+([$TARGET_CHARS]+?)(?:\\s+(?:please|now|on sim \\d+))?$")
+        enPattern.find(clean)?.let {
+            contactTarget = it.groupValues[1].trim()
         }
 
-        // Pattern 2: Hindi/Hinglish "<target> ko call karo/lagao/milao", "<target> ko phone lagao/karo"
+        // Pattern 2: Hinglish "<target> ko [ek] call/phone/dial karo/lagao/milao"
         if (contactTarget == null) {
-            val hiPattern1 = Regex("^([a-zA-Z0-9\\s]+?)\\s+ko\\s+(?:ek\\s+)?(?:call|phone|dial)\\s+(?:karo|lagao|kijiye|kar do|milao|karna)$")
-            val hiMatch1 = hiPattern1.find(clean)
-            if (hiMatch1 != null) {
-                contactTarget = hiMatch1.groupValues[1].trim()
+            val hiPattern1 = Regex("^([$TARGET_CHARS]+?)\\s+ko\\s+(?:ek\\s+|zara\\s+)?(?:call|phone|dial)\\s+(?:karo|lagao|kijiye|kar do|laga do|mila do|milao|karna)$")
+            hiPattern1.find(clean)?.let {
+                contactTarget = it.groupValues[1].trim()
             }
         }
 
-        // Pattern 3: Hindi/Hinglish "call lagao <target>", "phone karo <target>", "call karo <target>"
+        // Pattern 3: Hinglish "call lagao <target>", "phone karo <target>", "call karo <target>"
         if (contactTarget == null) {
-            val hiPattern2 = Regex("^(?:call lagao|call karo|phone lagao|phone karo|dial karo)\\s+([a-zA-Z0-9\\s]+)$")
-            val hiMatch2 = hiPattern2.find(clean)
-            if (hiMatch2 != null) {
-                contactTarget = hiMatch2.groupValues[1].trim()
+            val hiPattern2 = Regex("^(?:call lagao|call karo|call kar do|phone lagao|phone karo|phone kar do|dial karo)\\s+([$TARGET_CHARS]+)$")
+            hiPattern2.find(clean)?.let {
+                contactTarget = it.groupValues[1].trim()
+            }
+        }
+
+        // Pattern 4: Devanagari "<target> को [एक] कॉल/फोन/फ़ोन करो/कर दो/लगाओ/लगा दो/मिलाओ/कीजिए"
+        if (contactTarget == null) {
+            val devPattern1 = Regex("^([$TARGET_CHARS]+?)\\s+को\\s+(?:एक\\s+)?(?:कॉल|फोन|फ़ोन|डायल)\\s+(?:करो|कर दो|करें|कीजिए|लगाओ|लगा दो|मिलाओ|मिला दो|करना)$")
+            devPattern1.find(clean)?.let {
+                contactTarget = it.groupValues[1].trim()
+            }
+        }
+
+        // Pattern 5: Devanagari "कॉल करो/लगाओ <target>", "फोन करो/लगाओ <target>"
+        if (contactTarget == null) {
+            val devPattern2 = Regex("^(?:कॉल करो|कॉल कर दो|कॉल लगाओ|कॉल लगा दो|फोन करो|फ़ोन करो|फोन लगाओ|फ़ोन लगा दो|डायल करो)\\s+([$TARGET_CHARS]+)$")
+            devPattern2.find(clean)?.let {
+                contactTarget = it.groupValues[1].trim()
             }
         }
 
         if (!contactTarget.isNullOrBlank()) {
-            val cleanTarget = contactTarget.replace(Regex("(?:please|now|sim 1|sim 2)"), "").trim()
+            val cleanTarget = contactTarget!!
+                .replace(Regex("(?:please|now|sim 1|sim 2|सिम 1|सिम 2|प्लीज|अभी)"), "")
+                .replace(Regex("\\s+"), " ")
+                .trim()
             if (isValidContactTarget(cleanTarget)) {
                 return SemanticIntentResult(
                     intent = AssistantIntent.CALL_CONTACT,
                     explicitAction = true,
-                    target = cleanTarget.split(" ").joinToString(" ") { it.replaceFirstChar { c -> c.uppercase() } },
+                    target = formatContactTarget(cleanTarget),
                     secondaryData = null,
                     confidence = 0.98f,
                     reason = "Explicit call action verb and valid contact target matched"
@@ -423,76 +483,119 @@ object AssistantIntentRouter {
     }
 
     private fun matchWhatsAppMessaging(clean: String, raw: String): SemanticIntentResult? {
-        if (!clean.contains("whatsapp")) return null
+        val waKeywords = listOf("whatsapp", "व्हाट्सएप", "व्हाट्सऐप", "वॉट्सऐप", "वाट्सएप")
+        val matchedWa = waKeywords.firstOrNull { clean.contains(it) } ?: return null
 
-        if (clean in listOf("open whatsapp", "whatsapp kholo", "launch whatsapp", "whatsapp open karo", "start whatsapp")) {
+        if (clean in listOf(
+                "open whatsapp", "whatsapp kholo", "launch whatsapp", "whatsapp open karo", "start whatsapp",
+                "व्हाट्सएप खोलो", "व्हाट्सऐप खोलो", "व्हाट्सएप खोल दो", "व्हाट्सऐप खोल दो", "व्हाट्सएप चलाओ"
+            )
+        ) {
             return null
         }
 
         var target: String? = null
         var message: String? = null
 
-        val enPattern1 = Regex("^(?:send\\s+(?:a\\s+)?whatsapp(?:\\s+message)?\\s+to|whatsapp)\\s+([a-zA-Z0-9\\s]+?)(?:\\s+(?:saying|with|that|message)\\s+(.+))?$")
-        val enMatch1 = enPattern1.find(clean)
-        if (enMatch1 != null) {
-            target = enMatch1.groupValues[1].trim()
-            if (enMatch1.groupValues.size > 2 && enMatch1.groupValues[2].isNotBlank()) {
-                message = enMatch1.groupValues[2].trim()
+        val enPattern1 = Regex("^(?:send\\s+(?:a\\s+)?whatsapp(?:\\s+message)?\\s+to|whatsapp)\\s+([$TARGET_CHARS]+?)(?:\\s+(?:saying|with|that|message)\\s+(.+))?$")
+        enPattern1.find(clean)?.let {
+            target = it.groupValues[1].trim()
+            if (it.groupValues.size > 2 && it.groupValues[2].isNotBlank()) {
+                message = it.groupValues[2].trim()
             }
         }
 
         if (target == null) {
-            val enPattern2 = Regex("^send\\s+([a-zA-Z0-9\\s]+?)\\s+(?:a\\s+)?whatsapp(?:\\s+message)?(?:\\s+(?:saying|with|that)\\s+(.+))?$")
-            val enMatch2 = enPattern2.find(clean)
-            if (enMatch2 != null) {
-                target = enMatch2.groupValues[1].trim()
-                if (enMatch2.groupValues.size > 2 && enMatch2.groupValues[2].isNotBlank()) {
-                    message = enMatch2.groupValues[2].trim()
+            val enPattern2 = Regex("^send\\s+([$TARGET_CHARS]+?)\\s+(?:a\\s+)?whatsapp(?:\\s+message)?(?:\\s+(?:saying|with|that)\\s+(.+))?$")
+            enPattern2.find(clean)?.let {
+                target = it.groupValues[1].trim()
+                if (it.groupValues.size > 2 && it.groupValues[2].isNotBlank()) {
+                    message = it.groupValues[2].trim()
                 }
             }
         }
 
-        // Hindi: "<target> ko whatsapp [par] <msg> message bhejo/likho"
+        // Hinglish: "<target> ko whatsapp [par] <msg> message bhejo/likho"
         if (target == null) {
-            val hiPattern3 = Regex("^([a-zA-Z0-9\\s]+?)\\s+ko\\s+whatsapp\\s+(?:par\\s+)?(.+?)\\s+(?:message\\s+)?(?:bhejo|karo|kar do|likho|likh kar bhejo)$")
-            val hiMatch3 = hiPattern3.find(clean)
-            if (hiMatch3 != null) {
-                target = hiMatch3.groupValues[1].trim()
-                if (hiMatch3.groupValues.size > 2 && hiMatch3.groupValues[2].isNotBlank()) {
-                    message = hiMatch3.groupValues[2].trim()
+            val hiPattern3 = Regex("^([$TARGET_CHARS]+?)\\s+ko\\s+whatsapp\\s+(?:par\\s+)?(.+?)\\s+(?:message\\s+)?(?:bhejo|bhej do|karo|kar do|likho|likh kar bhejo)$")
+            hiPattern3.find(clean)?.let {
+                target = it.groupValues[1].trim()
+                if (it.groupValues.size > 2 && it.groupValues[2].isNotBlank()) {
+                    val candidateMsg = it.groupValues[2].trim()
+                    if (candidateMsg != "message" && candidateMsg != "par") {
+                        message = candidateMsg
+                    }
                 }
             }
         }
 
-        // Hindi: "<target> ko whatsapp [message] bhejo/likho [ki] <msg>"
+        // Hinglish: "<target> ko whatsapp [par] [message] bhejo/bhej do/likho/karo [ki] <msg>"
         if (target == null) {
-            val hiPattern = Regex("^([a-zA-Z0-9\\s]+?)\\s+ko\\s+whatsapp\\s+(?:par\\s+)?(?:message\\s+)?(?:bhejo|karo|kar do|likho)(?:\\s+(?:ki\\s+|saying\\s+)?(.+))?$")
-            val hiMatch = hiPattern.find(clean)
-            if (hiMatch != null) {
-                target = hiMatch.groupValues[1].trim()
-                if (hiMatch.groupValues.size > 2 && hiMatch.groupValues[2].isNotBlank()) {
-                    message = hiMatch.groupValues[2].trim()
+            val hiPattern = Regex("^([$TARGET_CHARS]+?)\\s+ko\\s+whatsapp\\s+(?:par\\s+)?(?:message\\s+)?(?:bhejo|bhej do|karo|kar do|likho)(?:\\s+(?:ki\\s+|saying\\s+)?(.+))?$")
+            hiPattern.find(clean)?.let {
+                target = it.groupValues[1].trim()
+                if (it.groupValues.size > 2 && it.groupValues[2].isNotBlank()) {
+                    message = it.groupValues[2].trim()
                 }
             }
         }
 
-        // Hindi: "whatsapp par <target> ko [message] bhejo/likho [ki] <msg>"
+        // Hinglish: "whatsapp par <target> ko [message] bhejo/likho [ki] <msg>"
         if (target == null) {
-            val hiPattern2 = Regex("^whatsapp\\s+par\\s+([a-zA-Z0-9\\s]+?)\\s+ko\\s+(?:message\\s+)?(?:bhejo|karo|likho)(?:\\s+(?:ki\\s+)?(.+))?$")
-            val hiMatch2 = hiPattern2.find(clean)
-            if (hiMatch2 != null) {
-                target = hiMatch2.groupValues[1].trim()
-                if (hiMatch2.groupValues.size > 2 && hiMatch2.groupValues[2].isNotBlank()) {
-                    message = hiMatch2.groupValues[2].trim()
+            val hiPattern2 = Regex("^whatsapp\\s+par\\s+([$TARGET_CHARS]+?)\\s+ko\\s+(?:message\\s+)?(?:bhejo|bhej do|karo|kar do|likho)(?:\\s+(?:ki\\s+)?(.+))?$")
+            hiPattern2.find(clean)?.let {
+                target = it.groupValues[1].trim()
+                if (it.groupValues.size > 2 && it.groupValues[2].isNotBlank()) {
+                    message = it.groupValues[2].trim()
                 }
             }
         }
 
-        if (!target.isNullOrBlank() && isValidContactTarget(target)) {
+        // Devanagari: "<target> को व्हाट्सएप [पर] [मैसेज/संदेश] भेजो/भेज दो/लिखो/करो/कर दो [कि <msg>]"
+        if (target == null) {
+            val waGroup = "(?:व्हाट्सएप|व्हाट्सऐप|वॉट्सऐप|वाट्सएप|whatsapp)"
+            val devPattern1 = Regex("^([$TARGET_CHARS]+?)\\s+को\\s+$waGroup\\s+(?:पर\\s+|पे\\s+|में\\s+)?(?:(?:मैसेज|संदेश|message)\\s+)?(?:भेजो|भेज दो|लिखो|लिख दो|करो|कर दो)(?:\\s+(?:कि\\s+)?(.+))?$")
+            devPattern1.find(clean)?.let {
+                target = it.groupValues[1].trim()
+                if (it.groupValues.size > 2 && it.groupValues[2].isNotBlank()) {
+                    message = it.groupValues[2].trim()
+                }
+            }
+        }
+
+        // Devanagari: "<target> को व्हाट्सएप [पर] <msg> [मैसेज] भेजो/भेज दो/लिखो"
+        if (target == null) {
+            val waGroup = "(?:व्हाट्सएप|व्हाट्सऐप|वॉट्सऐप|वाट्सएप|whatsapp)"
+            val devPattern2 = Regex("^([$TARGET_CHARS]+?)\\s+को\\s+$waGroup\\s+(?:पर\\s+|पे\\s+)?(.+?)\\s+(?:मैसेज\\s+|संदेश\\s+)?(?:भेजो|भेज दो|लिखो|करो|कर दो)$")
+            devPattern2.find(clean)?.let {
+                target = it.groupValues[1].trim()
+                if (it.groupValues.size > 2 && it.groupValues[2].isNotBlank()) {
+                    val candidateMsg = it.groupValues[2].trim()
+                    if (candidateMsg !in listOf("मैसेज", "संदेश", "message", "पर")) {
+                        message = candidateMsg
+                    }
+                }
+            }
+        }
+
+        // Devanagari: "व्हाट्सएप पर <target> को [मैसेज] भेजो/भेज दो/लिखो [कि <msg>]"
+        if (target == null) {
+            val waGroup = "(?:व्हाट्सएप|व्हाट्सऐप|वॉट्सऐप|वाट्सएप|whatsapp)"
+            val devPattern3 = Regex("^$waGroup\\s+(?:पर|पे|में)\\s+([$TARGET_CHARS]+?)\\s+को\\s+(?:(?:मैसेज|संदेश|message)\\s+)?(?:भेजो|भेज दो|लिखो|करो|कर दो)(?:\\s+(?:कि\\s+)?(.+))?$")
+            devPattern3.find(clean)?.let {
+                target = it.groupValues[1].trim()
+                if (it.groupValues.size > 2 && it.groupValues[2].isNotBlank()) {
+                    message = it.groupValues[2].trim()
+                }
+            }
+        }
+
+        val resolvedTarget = target
+        if (!resolvedTarget.isNullOrBlank() && isValidContactTarget(resolvedTarget) && !clean.contains(matchedWa).not()) {
             return SemanticIntentResult(
                 intent = AssistantIntent.SEND_WHATSAPP,
                 explicitAction = true,
-                target = target.split(" ").joinToString(" ") { it.replaceFirstChar { c -> c.uppercase() } },
+                target = formatContactTarget(resolvedTarget),
                 secondaryData = message ?: "",
                 confidence = 0.98f,
                 reason = "Explicit WhatsApp messaging intent and target contact matched"
@@ -503,50 +606,71 @@ object AssistantIntentRouter {
     }
 
     private fun matchSmsMessaging(clean: String, raw: String): SemanticIntentResult? {
-        if (!clean.contains("sms") && !clean.contains("message") && !clean.contains("sandesh") && !clean.contains("text")) return null
-        if (clean.contains("whatsapp")) return null
+        val smsKeywords = listOf("sms", "message", "sandesh", "text", "मैसेज", "संदेश", "एसएमएस", "टेक्स्ट")
+        if (smsKeywords.none { clean.contains(it) }) return null
+        if (clean.contains("whatsapp") || clean.contains("व्हाट्सएप") || clean.contains("व्हाट्सऐप")) return null
 
         var target: String? = null
         var msg: String? = null
 
-        val enPattern = Regex("^(?:send\\s+(?:an?\\s+)?(?:sms|text|message)\\s+to)\\s+([a-zA-Z0-9\\s]+?)(?:\\s+(?:saying|with|that)\\s+(.+))?$")
-        val enMatch = enPattern.find(clean)
-        if (enMatch != null) {
-            target = enMatch.groupValues[1].trim()
-            if (enMatch.groupValues.size > 2 && enMatch.groupValues[2].isNotBlank()) {
-                msg = enMatch.groupValues[2].trim()
+        val enPattern = Regex("^(?:send\\s+(?:an?\\s+)?(?:sms|text|message)\\s+to)\\s+([$TARGET_CHARS]+?)(?:\\s+(?:saying|with|that)\\s+(.+))?$")
+        enPattern.find(clean)?.let {
+            target = it.groupValues[1].trim()
+            if (it.groupValues.size > 2 && it.groupValues[2].isNotBlank()) {
+                msg = it.groupValues[2].trim()
             }
         }
 
-        // Hindi: "<target> ko message/sms likho/bhejo [ki / :] <msg>"
+        // Hinglish: "<target> ko message/sms likho/bhejo [ki] <msg>"
         if (target == null) {
-            val hiPattern = Regex("^([a-zA-Z0-9\\s]+?)\\s+ko\\s+(?:sms|message|sandesh|text)\\s+(?:bhejo|karo|kar do|likho)(?:\\s+(?:ki\\s+|saying\\s+)?(.+))?$")
-            val hiMatch = hiPattern.find(clean)
-            if (hiMatch != null) {
-                target = hiMatch.groupValues[1].trim()
-                if (hiMatch.groupValues.size > 2 && hiMatch.groupValues[2].isNotBlank()) {
-                    msg = hiMatch.groupValues[2].trim()
+            val hiPattern = Regex("^([$TARGET_CHARS]+?)\\s+ko\\s+(?:ek\\s+)?(?:sms|message|sandesh|text)\\s+(?:bhejo|bhej do|karo|kar do|likho)(?:\\s+(?:ki\\s+|saying\\s+)?(.+))?$")
+            hiPattern.find(clean)?.let {
+                target = it.groupValues[1].trim()
+                if (it.groupValues.size > 2 && it.groupValues[2].isNotBlank()) {
+                    msg = it.groupValues[2].trim()
                 }
             }
         }
 
-        // Hindi: "message bhejo <target> ko [ki] <msg>"
+        // Hinglish: "message bhejo <target> ko [ki] <msg>"
         if (target == null) {
-            val hiPattern2 = Regex("^(?:sms|message|sandesh)\\s+(?:bhejo|karo|likho)\\s+([a-zA-Z0-9\\s]+?)(?:\\s+ko)?(?:\\s+(?:ki\\s+)?(.+))?$")
-            val hiMatch2 = hiPattern2.find(clean)
-            if (hiMatch2 != null) {
-                target = hiMatch2.groupValues[1].trim()
-                if (hiMatch2.groupValues.size > 2 && hiMatch2.groupValues[2].isNotBlank()) {
-                    msg = hiMatch2.groupValues[2].trim()
+            val hiPattern2 = Regex("^(?:sms|message|sandesh)\\s+(?:bhejo|bhej do|karo|likho)\\s+([$TARGET_CHARS]+?)(?:\\s+ko)?(?:\\s+(?:ki\\s+)?(.+))?$")
+            hiPattern2.find(clean)?.let {
+                target = it.groupValues[1].trim()
+                if (it.groupValues.size > 2 && it.groupValues[2].isNotBlank()) {
+                    msg = it.groupValues[2].trim()
                 }
             }
         }
 
-        if (!target.isNullOrBlank() && isValidContactTarget(target)) {
+        // Devanagari: "<target> को [एक] मैसेज/संदेश/एसएमएस भेजो/भेज दो/लिखो/लिख दो/करो [कि <msg>]"
+        if (target == null) {
+            val devPattern1 = Regex("^([$TARGET_CHARS]+?)\\s+को\\s+(?:एक\\s+)?(?:एसएमएस|मैसेज|संदेश|टेक्स्ट|sms|message)\\s+(?:भेजो|भेज दो|लिखो|लिख दो|करो|कर दो)(?:\\s+(?:कि\\s+)?(.+))?$")
+            devPattern1.find(clean)?.let {
+                target = it.groupValues[1].trim()
+                if (it.groupValues.size > 2 && it.groupValues[2].isNotBlank()) {
+                    msg = it.groupValues[2].trim()
+                }
+            }
+        }
+
+        // Devanagari: "मैसेज/संदेश भेजो <target> को [कि <msg>]"
+        if (target == null) {
+            val devPattern2 = Regex("^(?:एसएमएस|मैसेज|संदेश)\\s+(?:भेजो|भेज दो|लिखो|करो)\\s+([$TARGET_CHARS]+?)(?:\\s+को)?(?:\\s+(?:कि\\s+)?(.+))?$")
+            devPattern2.find(clean)?.let {
+                target = it.groupValues[1].trim()
+                if (it.groupValues.size > 2 && it.groupValues[2].isNotBlank()) {
+                    msg = it.groupValues[2].trim()
+                }
+            }
+        }
+
+        val resolvedTarget = target
+        if (!resolvedTarget.isNullOrBlank() && isValidContactTarget(resolvedTarget)) {
             return SemanticIntentResult(
                 intent = AssistantIntent.SEND_SMS,
                 explicitAction = true,
-                target = target.split(" ").joinToString(" ") { it.replaceFirstChar { c -> c.uppercase() } },
+                target = formatContactTarget(resolvedTarget),
                 secondaryData = msg ?: "",
                 confidence = 0.98f,
                 reason = "Explicit SMS messaging intent and target contact matched"
@@ -560,70 +684,75 @@ object AssistantIntentRouter {
         val lower = clean.lowercase(Locale.ROOT).trim()
 
         // Negative check: compose or send verbs
-        if (lower.contains("bhejo") || lower.contains("likho") || lower.contains("draft") || lower.contains("send") || lower.contains("dial")) {
+        if (lower.contains("bhejo") || lower.contains("likho") || lower.contains("draft") ||
+            lower.contains("send") || lower.contains("dial") ||
+            lower.contains("भेजो") || lower.contains("लिखो") || lower.contains("ड्राफ्ट")
+        ) {
             return null
         }
 
         val isReadVerb = lower.contains("padho") || lower.contains("sunao") || lower.contains("read") ||
-                lower.contains("check karo") || lower.contains("batao") || lower.contains("kya aaya hai") || lower.contains("kya message aaya")
+            lower.contains("check karo") || lower.contains("batao") ||
+            lower.contains("kya aaya hai") || lower.contains("kya message aaya") ||
+            lower.contains("पढ़ो") || lower.contains("सुनाओ") || lower.contains("चेक करो") ||
+            lower.contains("बताओ") || lower.contains("क्या मैसेज आया") || lower.contains("क्या आया है")
 
         val mentionsMessagesOrNotif = lower.contains("message") || lower.contains("messages") ||
-                lower.contains("notification") || lower.contains("notifications") || lower.contains("sandesh")
+            lower.contains("notification") || lower.contains("notifications") || lower.contains("sandesh") ||
+            lower.contains("मैसेज") || lower.contains("मैसेजेस") || lower.contains("संदेश") ||
+            lower.contains("नोटिफिकेशन") || lower.contains("नोटिफिकेशंस")
 
-        if (!isReadVerb && !mentionsMessagesOrNotif) {
+        if (!isReadVerb || !mentionsMessagesOrNotif) {
             return null
         }
 
-        if ((isReadVerb && mentionsMessagesOrNotif) ||
-            lower in listOf("read my messages", "read messages", "mere naye messages padho", "naye messages padho", "messages padho", "notification padho", "notifications padho") ||
-            lower.contains("kya message aaya") || lower.contains("latest notification")
-        ) {
-            // Determine platform target if specified
-            val platform = when {
-                lower.contains("instagram") || lower.contains("insta") -> "Instagram"
-                lower.contains("telegram") || lower.contains("tg") -> "Telegram"
-                lower.contains("whatsapp") || lower.contains("wa") -> "WhatsApp"
-                lower.contains("messenger") || lower.contains("facebook") -> "Messenger"
-                lower.contains("sms") -> "SMS"
-                lower.contains("signal") -> "Signal"
-                else -> null
-            }
-
-            return SemanticIntentResult(
-                intent = AssistantIntent.READ_MESSAGES,
-                explicitAction = true,
-                target = platform,
-                secondaryData = null,
-                confidence = 0.98f,
-                reason = "Explicit request to read messages/notifications aloud" + if (platform != null) " for $platform" else ""
-            )
+        val platform = when {
+            lower.contains("instagram") || lower.contains("insta") || lower.contains("इंस्टाग्राम") || lower.contains("इंस्टा") -> "Instagram"
+            lower.contains("telegram") || lower.contains("tg") || lower.contains("टेलीग्राम") -> "Telegram"
+            lower.contains("whatsapp") || lower.contains("wa") || lower.contains("व्हाट्सएप") || lower.contains("व्हाट्सऐप") -> "WhatsApp"
+            lower.contains("messenger") || lower.contains("facebook") || lower.contains("मैसेंजर") || lower.contains("फेसबुक") -> "Messenger"
+            lower.contains("sms") || lower.contains("एसएमएस") -> "SMS"
+            lower.contains("signal") || lower.contains("सिग्नल") -> "Signal"
+            else -> null
         }
 
-        return null
+        return SemanticIntentResult(
+            intent = AssistantIntent.READ_MESSAGES,
+            explicitAction = true,
+            target = platform,
+            secondaryData = null,
+            confidence = 0.98f,
+            reason = "Explicit request to read messages/notifications aloud" + if (platform != null) " for $platform" else ""
+        )
     }
 
     private fun matchMultiAppCompose(clean: String, raw: String): SemanticIntentResult? {
         val lower = clean.lowercase(Locale.ROOT).trim()
 
-        val app = when {
-            lower.contains("instagram") || lower.contains("insta") -> "Instagram"
-            lower.contains("telegram") || lower.contains("tg") -> "Telegram"
-            lower.contains("messenger") || lower.contains("facebook") -> "Messenger"
-            lower.contains("signal") -> "Signal"
+        val appKeywords = when {
+            lower.contains("instagram") || lower.contains("insta") || lower.contains("इंस्टाग्राम") || lower.contains("इंस्टा") ->
+                "Instagram" to "(?:instagram|insta|इंस्टाग्राम|इंस्टा)"
+            lower.contains("telegram") || lower.contains("tg") || lower.contains("टेलीग्राम") ->
+                "Telegram" to "(?:telegram|tg|टेलीग्राम)"
+            lower.contains("messenger") || lower.contains("facebook") || lower.contains("मैसेंजर") || lower.contains("फेसबुक") ->
+                "Messenger" to "(?:messenger|facebook|मैसेंजर|फेसबुक)"
+            lower.contains("signal") || lower.contains("सिग्नल") ->
+                "Signal" to "(?:signal|सिग्नल)"
             else -> null
         } ?: return null
 
+        val (app, appRegex) = appKeywords
+
         // Pattern 1: "<app> par <target> ko message draft/likho/bhejo [: / ki] <msg>"
-        val p1 = Regex("(?:in|on|par|pe)?\\s*${app.lowercase()}\\s+(?:par|pe|me)?\\s*([a-zA-Z0-9\\s]+?)\\s+ko\\s+(?:message\\s+)?(?:draft\\s+karo|likho|bhejo|bhejne ke liye chat kholo)(?:\\s*[: ki saying that]*\\s*(.*))?$")
-        val m1 = p1.find(lower)
-        if (m1 != null) {
+        val p1 = Regex("(?:in|on|par|pe|पर|पे|में)?\\s*$appRegex\\s+(?:par|pe|me|पर|पे|में)?\\s*([$TARGET_CHARS]+?)\\s+(?:ko|को)\\s+(?:(?:message|मैसेज|संदेश)\\s+)?(?:draft\\s+karo|likho|bhejo|bhej do|bhejne ke liye chat kholo|ड्राफ्ट\\s+करो|लिखो|भेजो|भेज दो)(?:\\s*(?::|ki|कि|saying|that)?\\s*(.*))?$")
+        p1.find(lower)?.let { m1 ->
             val target = m1.groupValues[1].trim()
             val msg = if (m1.groupValues.size > 2) m1.groupValues[2].trim() else ""
             if (isValidContactTarget(target)) {
                 return SemanticIntentResult(
                     intent = AssistantIntent.COMPOSE_MESSAGE,
                     explicitAction = true,
-                    target = target.split(" ").joinToString(" ") { it.replaceFirstChar { c -> c.uppercase() } },
+                    target = formatContactTarget(target),
                     secondaryData = "$app:::$msg",
                     confidence = 0.98f,
                     reason = "Explicit multi-app message compose request for $app"
@@ -632,16 +761,15 @@ object AssistantIntentRouter {
         }
 
         // Pattern 2: "<target> ko <app> [par] message draft/likho/bhejo [: / ki] <msg>"
-        val p2 = Regex("^([a-zA-Z0-9\\s]+?)\\s+ko\\s+${app.lowercase()}\\s+(?:par|pe|me)?\\s*(?:message\\s+)?(?:draft\\s+karo|likho|bhejo)(?:\\s*[: ki saying that]*\\s*(.*))?$")
-        val m2 = p2.find(lower)
-        if (m2 != null) {
+        val p2 = Regex("^([$TARGET_CHARS]+?)\\s+(?:ko|को)\\s+$appRegex\\s+(?:par|pe|me|पर|पे|में)?\\s*(?:(?:message|मैसेज|संदेश)\\s+)?(?:draft\\s+karo|likho|bhejo|bhej do|ड्राफ्ट\\s+करो|लिखो|भेजो|भेज दो)(?:\\s*(?::|ki|कि|saying|that)?\\s*(.*))?$")
+        p2.find(lower)?.let { m2 ->
             val target = m2.groupValues[1].trim()
             val msg = if (m2.groupValues.size > 2) m2.groupValues[2].trim() else ""
             if (isValidContactTarget(target)) {
                 return SemanticIntentResult(
                     intent = AssistantIntent.COMPOSE_MESSAGE,
                     explicitAction = true,
-                    target = target.split(" ").joinToString(" ") { it.replaceFirstChar { c -> c.uppercase() } },
+                    target = formatContactTarget(target),
                     secondaryData = "$app:::$msg",
                     confidence = 0.98f,
                     reason = "Explicit multi-app message compose request for $app"
@@ -656,7 +784,10 @@ object AssistantIntentRouter {
         val lower = clean.lowercase(Locale.ROOT).trim()
         if (lower.contains("matlab samjhao") || lower.contains("explain this message") ||
             lower.contains("is message ka matlab") || lower.contains("message explain karo") ||
-            lower.contains("ye message samjhao")
+            lower.contains("ye message samjhao") ||
+            lower.contains("मतलब समझाओ") || lower.contains("इस मैसेज का मतलब") ||
+            lower.contains("मैसेज एक्सप्लेन करो") || lower.contains("यह मैसेज समझाओ") ||
+            lower.contains("ये मैसेज समझाओ")
         ) {
             return SemanticIntentResult(
                 intent = AssistantIntent.EXPLAIN_MESSAGE,
@@ -671,52 +802,57 @@ object AssistantIntentRouter {
     }
 
     private fun matchYouTubeSearch(clean: String, raw: String): SemanticIntentResult? {
-        if (!clean.contains("youtube") && !clean.contains("yt")) return null
+        val hasYt = clean.contains("youtube") || clean.contains("yt") || clean.contains("यूट्यूब")
+        if (!hasYt) return null
 
-        if (clean in listOf("open youtube", "launch youtube", "youtube kholo", "start youtube", "open yt", "yt kholo")) {
+        if (clean in listOf(
+                "open youtube", "launch youtube", "youtube kholo", "start youtube", "open yt", "yt kholo",
+                "यूट्यूब खोलो", "यूट्यूब खोल दो", "यूट्यूब चलाओ", "यूट्यूब चालू करो"
+            )
+        ) {
             return null
         }
 
         var query: String? = null
+        val ytGroup = "(?:youtube|yt|यूट्यूब)"
 
-        val p1 = Regex("^(?:search\\s+(?:for\\s+)?|find\\s+|look\\s+up\\s+)(.+?)\\s+(?:on|in)\\s+youtube$")
-        val m1 = p1.find(clean)
-        if (m1 != null) {
-            query = m1.groupValues[1].trim()
-        }
+        // English: "search [for] <query> on/in youtube"
+        Regex("^(?:search\\s+(?:for\\s+)?|find\\s+|look\\s+up\\s+)(.+?)\\s+(?:on|in)\\s+$ytGroup$")
+            .find(clean)?.let { query = it.groupValues[1].trim() }
 
+        // Hinglish/Devanagari: "youtube/यूट्यूब par/पर <query> search karo/chalao/play/सर्च करो"
         if (query.isNullOrBlank()) {
-            val p2 = Regex("^youtube\\s+(?:par|pe|me)\\s+(?:search\\s+karo|chalao|bajaao|dhoondho|play)?\\s*(.+)$")
-            val m2 = p2.find(clean)
-            if (m2 != null) {
-                query = m2.groupValues[1].trim()
-            }
+            Regex("^$ytGroup\\s+(?:par|pe|me|पर|पे|में)\\s+(.+?)\\s+(?:search\\s+karo|search\\s+kar|chalao|bajaao|dhoondho|play\\s+karo|play|सर्च\\s+करो|सर्च\\s+कर\\s+दो|चलाओ|बजाओ|ढूंढो|लगाओ)$")
+                .find(clean)?.let { query = it.groupValues[1].trim() }
         }
 
+        // Hinglish/Devanagari: "youtube par search karo <query>"
         if (query.isNullOrBlank()) {
-            val p3 = Regex("^(?:play|chalao|bajaao)\\s+(.+?)\\s+(?:on|par|pe|in)?\\s+youtube$")
-            val m3 = p3.find(clean)
-            if (m3 != null) {
-                query = m3.groupValues[1].trim()
-            }
+            Regex("^$ytGroup\\s+(?:par|pe|me|पर|पे|में)\\s+(?:search\\s+karo|chalao|bajaao|dhoondho|play|सर्च\\s+करो|चलाओ|बजाओ|ढूंढो)\\s+(.+)$")
+                .find(clean)?.let { query = it.groupValues[1].trim() }
         }
 
+        // "play/chalao/सर्च करो <query> on/par youtube"
         if (query.isNullOrBlank()) {
-            val p4 = Regex("^(.+?)\\s+youtube\\s+(?:par|pe|me)\\s+(?:search|chalao|bajaao|dhoondho|play)(?:\\s+karo)?$")
-            val m4 = p4.find(clean)
-            if (m4 != null) {
-                query = m4.groupValues[1].trim()
-            }
+            Regex("^(?:play|chalao|bajaao|search|चलाओ|बजाओ|सर्च करो)\\s+(.+?)\\s+(?:on|par|pe|in|पर|पे|में)\\s+$ytGroup$")
+                .find(clean)?.let { query = it.groupValues[1].trim() }
         }
 
-        if (!query.isNullOrBlank() && query != "youtube" && query != "kholo") {
+        // "<query> youtube par/पर search/play/चलाओ/सर्च करो"
+        if (query.isNullOrBlank()) {
+            Regex("^(.+?)\\s+$ytGroup\\s+(?:par|pe|me|पर|पे|में)\\s+(?:search|chalao|bajaao|dhoondho|play|सर्च|चलाओ|बजाओ|ढूंढो|लगाओ)(?:\\s+(?:karo|करो|कर दो))?$")
+                .find(clean)?.let { query = it.groupValues[1].trim() }
+        }
+
+        val q = query
+        if (!q.isNullOrBlank() && q !in listOf("youtube", "यूट्यूब", "kholo", "खोलो", "open")) {
             return SemanticIntentResult(
                 intent = AssistantIntent.SEARCH_YOUTUBE,
                 explicitAction = true,
-                target = query,
+                target = q,
                 secondaryData = null,
                 confidence = 0.98f,
-                reason = "Explicit YouTube search request for query '$query'"
+                reason = "Explicit YouTube search request for query '$q'"
             )
         }
 
@@ -724,11 +860,29 @@ object AssistantIntentRouter {
     }
 
     private fun matchEmail(clean: String, raw: String): SemanticIntentResult? {
-        if (!clean.contains("email") && !clean.contains("mail") && !clean.contains("gmail")) return null
+        if (!clean.contains("email") && !clean.contains("mail") && !clean.contains("gmail") &&
+            !clean.contains("ईमेल") && !clean.contains("मेल") && !clean.contains("जीमेल")
+        ) return null
 
-        val p1 = Regex("^(?:send\\s+(?:an?\\s+)?(?:email|mail|gmail)\\s+to|email|mail)\\s+([a-zA-Z0-9@.\\s]+?)(?:\\s+(?:saying|about|with)\\s+(.+))?$")
-        val m1 = p1.find(clean)
-        if (m1 != null) {
+        // Extract exact email address from raw so '@' and '.' are preserved
+        val emailAddressMatch = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}").find(raw)
+        if (emailAddressMatch != null) {
+            val emailAddr = emailAddressMatch.value
+            val bodyPart = raw.substringAfter(emailAddr, "").trim()
+                .replace(Regex("^(?i)(?:को\\s+(?:ईमेल|मेल|जीमेल)\\s+(?:भेजो|करो|लिखो)\\s*(?:कि\\s+)?|(?:saying|about|with|message|that)\\s+)"), "")
+                .trim()
+            return SemanticIntentResult(
+                intent = AssistantIntent.SEND_EMAIL,
+                explicitAction = true,
+                target = emailAddr,
+                secondaryData = bodyPart,
+                confidence = 0.96f,
+                reason = "Explicit email dispatch request to '$emailAddr'"
+            )
+        }
+
+        val p1 = Regex("^(?:send\\s+(?:an?\\s+)?(?:email|mail|gmail)\\s+to|email|mail)\\s+([$TARGET_CHARS@.]+?)(?:\\s+(?:saying|about|with)\\s+(.+))?$")
+        p1.find(clean)?.let { m1 ->
             val target = m1.groupValues[1].trim()
             if (isValidContactTarget(target)) {
                 return SemanticIntentResult(
@@ -742,40 +896,66 @@ object AssistantIntentRouter {
             }
         }
 
+        val devEmail = Regex("^([$TARGET_CHARS]+?)\\s+को\\s+(?:ईमेल|मेल|जीमेल)\\s+(?:भेजो|भेज दो|लिखो|करो)(?:\\s+(?:कि\\s+)?(.+))?$")
+        devEmail.find(clean)?.let { m2 ->
+            val target = m2.groupValues[1].trim()
+            if (isValidContactTarget(target)) {
+                return SemanticIntentResult(
+                    intent = AssistantIntent.SEND_EMAIL,
+                    explicitAction = true,
+                    target = formatContactTarget(target),
+                    secondaryData = if (m2.groupValues.size > 2) m2.groupValues[2].trim() else "",
+                    confidence = 0.94f,
+                    reason = "Explicit Devanagari email request to '$target'"
+                )
+            }
+        }
+
         return null
     }
 
     private fun matchOpenApp(clean: String, raw: String): SemanticIntentResult? {
-        val openVerbs = listOf("open ", "launch ", "start ", " kholo", " open karo", " chalao", " launch karo")
+        val openVerbs = listOf(
+            "open ", "launch ", "start ", " kholo", " open karo", " chalao", " launch karo",
+            " खोलो", " खोल दो", " चलाओ", " चला दो", " चालू करो", " शुरू करो", " ओपन करो", " लॉन्च करो"
+        )
         val hasOpenVerb = openVerbs.any { clean.startsWith(it) || clean.endsWith(it) || clean.contains(it) }
         if (!hasOpenVerb) return null
 
         var appName: String? = null
 
-        val enMatch = Regex("^(?:open|launch|start)\\s+([a-zA-Z0-9\\s]+)$").find(clean)
-        if (enMatch != null) {
-            appName = enMatch.groupValues[1].trim()
+        Regex("^(?:open|launch|start)\\s+([$TARGET_CHARS]+)$").find(clean)?.let {
+            appName = it.groupValues[1].trim()
         }
 
         if (appName == null) {
-            val hiMatch = Regex("^([a-zA-Z0-9\\s]+?)\\s+(?:kholo|chalao|open karo|launch karo)$").find(clean)
-            if (hiMatch != null) {
-                appName = hiMatch.groupValues[1].trim()
-            }
+            Regex("^([$TARGET_CHARS]+?)\\s+(?:kholo|chalao|open karo|launch karo|khol do|खोलो|खोल दो|चलाओ|चला दो|चालू करो|शुरू करो|ओपन करो|लॉन्च करो)$")
+                .find(clean)?.let {
+                    appName = it.groupValues[1].trim()
+                }
         }
 
         if (!appName.isNullOrBlank()) {
-            val cleanApp = appName.replace(Regex("(?i)\\bapp\\b"), "").trim().ifBlank { appName }
+            val cleanApp = appName!!
+                .replace(Regex("(?i)\\bapp\\b"), "")
+                .replace("ऐप", "")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .ifBlank { appName!! }
             if (cleanApp.isNotBlank() && !isGreetingWord(cleanApp)) {
-                val canonicalTarget = when (cleanApp.lowercase()) {
-                    "whatsapp", "wa" -> "WhatsApp"
-                    "instagram", "insta", "ig" -> "Instagram"
-                    "youtube", "yt" -> "YouTube"
-                    "settings", "setting" -> "Settings"
-                    "phone", "dialer", "call", "caller" -> "Phone"
-                    "camera", "kamera" -> "Camera"
-                    "gallery", "photos" -> "Gallery"
-                    else -> cleanApp.split(" ").joinToString(" ") { it.replaceFirstChar { c -> c.uppercase() } }
+                val canonicalTarget = when (cleanApp.lowercase(Locale.ROOT)) {
+                    "whatsapp", "wa", "व्हाट्सएप", "व्हाट्सऐप", "वॉट्सऐप", "वाट्सएप" -> "WhatsApp"
+                    "instagram", "insta", "ig", "इंस्टाग्राम", "इंस्टा" -> "Instagram"
+                    "youtube", "yt", "यूट्यूब" -> "YouTube"
+                    "settings", "setting", "सेटिंग्स", "सेटिंग" -> "Settings"
+                    "phone", "dialer", "call", "caller", "फोन", "फ़ोन", "डायलर" -> "Phone"
+                    "camera", "kamera", "कैमरा" -> "Camera"
+                    "gallery", "photos", "गैलरी", "फोटो", "फ़ोटो" -> "Gallery"
+                    "maps", "google maps", "मैप्स", "गूगल मैप्स" -> "Maps"
+                    "gmail", "जीमेल" -> "Gmail"
+                    "chrome", "क्रोम" -> "Chrome"
+                    "calculator", "कैलकुलेटर" -> "Calculator"
+                    else -> formatContactTarget(cleanApp)
                 }
                 return SemanticIntentResult(
                     intent = AssistantIntent.OPEN_APP,
@@ -792,47 +972,77 @@ object AssistantIntentRouter {
     }
 
     private fun matchDeviceControl(clean: String): SemanticIntentResult? {
-        if (clean in listOf("turn on torch", "turn on flashlight", "torch on", "flashlight on", "torch jalao", "torch on karo", "flashlight jalao")) {
+        if (clean in listOf(
+                "turn on torch", "turn on flashlight", "torch on", "flashlight on", "torch jalao", "torch on karo", "flashlight jalao",
+                "टॉर्च जलाओ", "टॉर्च जला दो", "टॉर्च ऑन करो", "टॉर्च चालू करो", "फ्लैशलाइट जलाओ", "फ्लैशलाइट ऑन करो", "फ्लैश लाइट जलाओ"
+            )
+        ) {
             return SemanticIntentResult(AssistantIntent.DEVICE_CONTROL, true, "torch_on", null, 0.98f, "Torch ON command")
         }
-        if (clean in listOf("turn off torch", "turn off flashlight", "torch off", "flashlight off", "torch band karo", "flashlight band karo")) {
+        if (clean in listOf(
+                "turn off torch", "turn off flashlight", "torch off", "flashlight off", "torch band karo", "flashlight band karo",
+                "टॉर्च बंद करो", "टॉर्च बंद कर दो", "टॉर्च ऑफ करो", "फ्लैशलाइट बंद करो", "फ्लैशलाइट ऑफ करो"
+            )
+        ) {
             return SemanticIntentResult(AssistantIntent.DEVICE_CONTROL, true, "torch_off", null, 0.98f, "Torch OFF command")
         }
-        if (clean.contains("volume") || clean.contains("awaz")) {
+        if (clean.contains("volume") || clean.contains("awaz") ||
+            clean.contains("वॉल्यूम") || clean.contains("आवाज") || clean.contains("आवाज़")
+        ) {
             val dir = when {
-                clean.contains("mute") && !clean.contains("unmute") -> "mute"
-                clean.contains("unmute") -> "unmute"
-                clean.contains("max") || clean.contains("full") -> "max"
-                clean.contains("down") || clean.contains("kam") || clean.contains("slow") || clean.contains("low") || clean.contains("decrease") || clean.contains("ghata") -> "down"
+                (clean.contains("mute") || clean.contains("म्यूट")) &&
+                    !clean.contains("unmute") && !clean.contains("अनम्यूट") -> "mute"
+                clean.contains("unmute") || clean.contains("अनम्यूट") -> "unmute"
+                clean.contains("max") || clean.contains("full") || clean.contains("फुल") -> "max"
+                clean.contains("down") || clean.contains("kam") || clean.contains("slow") || clean.contains("low") ||
+                    clean.contains("decrease") || clean.contains("ghata") ||
+                    clean.contains("कम") || clean.contains("धीमी") || clean.contains("घटा") -> "down"
                 else -> "up"
             }
             return SemanticIntentResult(AssistantIntent.DEVICE_CONTROL, true, "volume", dir, 0.95f, "Volume adjustment command ($dir)")
         }
-        if (clean.contains("where am i") || clean.contains("meri location") || clean.contains("location kya hai") || clean.contains("kahan hoon")) {
+        if (clean.contains("brightness") || clean.contains("roshni") || clean.contains("ब्राइटनेस") || clean.contains("रोशनी")) {
+            return SemanticIntentResult(AssistantIntent.DEVICE_CONTROL, true, "brightness", null, 0.95f, "Brightness control command")
+        }
+        if (clean.contains("where am i") || clean.contains("meri location") || clean.contains("location kya hai") ||
+            clean.contains("kahan hoon") || clean.contains("मेरी लोकेशन") || clean.contains("लोकेशन क्या है") ||
+            clean.contains("लोकेशन बताओ") || clean.contains("मैं कहाँ हूँ") || clean.contains("मैं कहां हूं")
+        ) {
             return SemanticIntentResult(AssistantIntent.DEVICE_CONTROL, true, "location", null, 0.95f, "Location inquiry command")
         }
-        if (clean.contains("notification panel") || clean.contains("notifications kholo") || clean.contains("notification drawer")) {
+        if (clean.contains("notification panel") || clean.contains("notifications kholo") || clean.contains("notification drawer") ||
+            clean.contains("नोटिफिकेशन पैनल") || clean.contains("नोटिफिकेशन खोलो")
+        ) {
             return SemanticIntentResult(AssistantIntent.DEVICE_CONTROL, true, "notifications", null, 0.95f, "Notification panel command")
         }
-        if (clean.contains("quick settings")) {
+        if (clean.contains("quick settings") || clean.contains("क्विक सेटिंग्स") || clean.contains("क्विक सेटिंग")) {
             return SemanticIntentResult(AssistantIntent.DEVICE_CONTROL, true, "quick_settings", null, 0.95f, "Quick settings command")
         }
-        if (clean.startsWith("click ") || clean.startsWith("tap ") || clean.contains(" par click karo") || clean.contains(" par tap karo")) {
+        if (clean.startsWith("click ") || clean.startsWith("tap ") ||
+            clean.contains(" par click karo") || clean.contains(" par tap karo") ||
+            clean.contains(" पर क्लिक करो") || clean.contains(" पर टैप करो")
+        ) {
             val clickTarget = when {
                 clean.startsWith("click ") -> clean.removePrefix("click ").trim()
                 clean.startsWith("tap ") -> clean.removePrefix("tap ").trim()
                 clean.contains(" par click karo") -> clean.substringBefore(" par click karo").trim()
                 clean.contains(" par tap karo") -> clean.substringBefore(" par tap karo").trim()
+                clean.contains(" पर क्लिक करो") -> clean.substringBefore(" पर क्लिक करो").trim()
+                clean.contains(" पर टैप करो") -> clean.substringBefore(" पर टैप करो").trim()
                 else -> ""
             }
             if (clickTarget.isNotBlank()) {
                 return SemanticIntentResult(AssistantIntent.DEVICE_CONTROL, true, "click", clickTarget, 0.92f, "Accessibility click command")
             }
         }
-        if (clean in listOf("go back", "piche jao", "peeche jao", "back jao", "go home", "home screen", "recent apps", "recents kholo")) {
+        if (clean in listOf(
+                "go back", "piche jao", "peeche jao", "back jao", "go home", "home screen", "recent apps", "recents kholo",
+                "पीछे जाओ", "वापस जाओ", "होम स्क्रीन", "होम पर जाओ", "रीसेंट ऐप्स"
+            )
+        ) {
             val navAction = when {
-                clean.contains("home") -> "home"
-                clean.contains("recent") -> "recents"
+                clean.contains("home") || clean.contains("होम") -> "home"
+                clean.contains("recent") || clean.contains("रीसेंट") -> "recents"
                 else -> "back"
             }
             return SemanticIntentResult(AssistantIntent.DEVICE_CONTROL, true, "accessibility_nav", navAction, 0.92f, "Accessibility navigation command ($navAction)")
@@ -840,10 +1050,24 @@ object AssistantIntentRouter {
         return null
     }
 
+    private fun formatContactTarget(target: String): String {
+        return target.split(Regex("\\s+"))
+            .filter { it.isNotBlank() }
+            .joinToString(" ") { word ->
+                word.replaceFirstChar { c -> if (c.isLowerCase()) c.titlecase(Locale.ROOT) else c.toString() }
+            }
+    }
+
     private fun isValidContactTarget(target: String): Boolean {
         val t = target.lowercase(Locale.ROOT).trim()
         if (t.isBlank()) return false
-        if (t in listOf("rafel", "me", "myself", "friend", "someone", "there", "kisi ko", "ko", "kripya", "please", "call", "phone", "whatsapp", "kholo", "open", "launch", "chalao", "screen")) {
+        if (t in listOf(
+                "rafel", "me", "myself", "friend", "someone", "there", "kisi ko", "ko", "kripya", "please",
+                "call", "phone", "whatsapp", "kholo", "open", "launch", "chalao", "screen",
+                "राफेल", "मुझे", "खुद", "किसी को", "को", "कृपया", "कॉल", "फोन", "फ़ोन",
+                "व्हाट्सएप", "व्हाट्सऐप", "खोलो", "स्क्रीन", "चलाओ"
+            )
+        ) {
             return false
         }
         if (isGreetingWord(t)) return false
@@ -852,6 +1076,9 @@ object AssistantIntentRouter {
 
     private fun isGreetingWord(word: String): Boolean {
         val w = word.lowercase(Locale.ROOT).trim()
-        return w in listOf("hello", "hi", "hey", "namaste", "good", "morning", "afternoon", "evening", "night", "there")
+        return w in listOf(
+            "hello", "hi", "hey", "namaste", "good", "morning", "afternoon", "evening", "night", "there",
+            "नमस्ते", "नमस्कार", "हेलो", "हाय", "हे"
+        )
     }
 }

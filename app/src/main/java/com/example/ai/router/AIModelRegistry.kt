@@ -13,12 +13,10 @@ import java.util.concurrent.ConcurrentHashMap
 class AIModelRegistry {
 
     companion object {
-        const val MODEL_GEMINI_3_8_LIVE = VoiceConfig.GEMINI_LIVE_MODEL // "models/gemini-3.8-live" (legacy candidate; auto-fails over to 2.5-flash-native-audio)
         const val MODEL_GEMINI_2_5_FLASH_NATIVE_AUDIO = "models/gemini-2.5-flash-native-audio-preview-12-2025"
         const val MODEL_GEMINI_2_0_FLASH_LIVE_001 = "models/gemini-2.0-flash-live-001"
         const val MODEL_GEMINI_2_0_FLASH_EXP = "models/gemini-2.0-flash-exp"
 
-        const val MODEL_GEMINI_3_5_FLASH_REST = "gemini-3.5-flash" // (legacy candidate; auto-fails over to gemini-2.5-flash)
         const val MODEL_GEMINI_2_5_FLASH_REST = "gemini-2.5-flash"
         const val MODEL_GEMINI_2_5_FLASH_LITE_REST = "gemini-2.5-flash-lite"
         const val MODEL_GEMINI_2_0_FLASH_REST = "gemini-2.0-flash"
@@ -84,7 +82,7 @@ class AIModelRegistry {
     }
 
     /**
-     * Populates the registry with all models configured in the RAFEL codebase.
+     * Populates the registry with all verified models configured in the RAFEL codebase.
      */
     fun registerDefaultProjectModels() {
         modelsMap.clear()
@@ -92,8 +90,8 @@ class AIModelRegistry {
         // 1. Primary Gemini Live WebSocket Model (VoiceConfig.GEMINI_LIVE_MODEL)
         registerModel(
             AIModelDescriptor(
-                modelId = MODEL_GEMINI_3_8_LIVE,
-                displayName = "Gemini 3.8 Live (Native Audio)",
+                modelId = MODEL_GEMINI_2_5_FLASH_NATIVE_AUDIO,
+                displayName = "Gemini 2.5 Flash Native Audio Live",
                 providerType = ModelProviderType.GEMINI_LIVE_WS,
                 endpointUrl = GEMINI_WS_ENDPOINT,
                 capabilities = setOf(
@@ -109,11 +107,11 @@ class AIModelRegistry {
             )
         )
 
-        // 2. First Gemini Live WebSocket Fallback (Configured in LiveSessionManager)
+        // 2. First Gemini Live WebSocket Fallback
         registerModel(
             AIModelDescriptor(
-                modelId = MODEL_GEMINI_2_5_FLASH_NATIVE_AUDIO,
-                displayName = "Gemini 2.5 Flash Native Audio Live",
+                modelId = MODEL_GEMINI_2_0_FLASH_LIVE_001,
+                displayName = "Gemini 2.0 Flash Live 001",
                 providerType = ModelProviderType.GEMINI_LIVE_WS,
                 endpointUrl = GEMINI_WS_ENDPOINT,
                 capabilities = setOf(
@@ -129,11 +127,11 @@ class AIModelRegistry {
             )
         )
 
-        // 3. Second Gemini Live WebSocket Fallback (Configured in LiveSessionManager)
+        // 3. Second Gemini Live WebSocket Fallback
         registerModel(
             AIModelDescriptor(
                 modelId = MODEL_GEMINI_2_0_FLASH_EXP,
-                displayName = "Gemini 2.0 Flash Live",
+                displayName = "Gemini 2.0 Flash Live (Experimental)",
                 providerType = ModelProviderType.GEMINI_LIVE_WS,
                 endpointUrl = GEMINI_WS_ENDPOINT,
                 capabilities = setOf(
@@ -149,13 +147,13 @@ class AIModelRegistry {
             )
         )
 
-        // 4. Primary Gemini Flash REST Model (Configured in GeminiTextClient)
+        // 4. Primary Gemini Flash REST & Audio Transcription Model
         registerModel(
             AIModelDescriptor(
-                modelId = MODEL_GEMINI_3_5_FLASH_REST,
-                displayName = "Gemini 3.5 Flash (REST)",
+                modelId = MODEL_GEMINI_2_5_FLASH_REST,
+                displayName = "Gemini 2.5 Flash (REST & STT)",
                 providerType = ModelProviderType.GEMINI_REST_API,
-                endpointUrl = "$GEMINI_REST_BASE_URL/$MODEL_GEMINI_3_5_FLASH_REST:generateContent",
+                endpointUrl = "$GEMINI_REST_BASE_URL/$MODEL_GEMINI_2_5_FLASH_REST:generateContent",
                 capabilities = setOf(
                     ModelCapability.TEXT_GENERATION,
                     ModelCapability.AUDIO_TRANSCRIPTION,
@@ -169,13 +167,13 @@ class AIModelRegistry {
             )
         )
 
-        // 5. Fallback Gemini Flash REST & Audio Transcription Model (GeminiTextClient & LiveSessionManager)
+        // 5. Fallback Gemini Flash-Lite REST Model
         registerModel(
             AIModelDescriptor(
-                modelId = MODEL_GEMINI_2_5_FLASH_REST,
-                displayName = "Gemini 2.5 Flash (REST & STT)",
+                modelId = MODEL_GEMINI_2_5_FLASH_LITE_REST,
+                displayName = "Gemini 2.5 Flash-Lite (REST)",
                 providerType = ModelProviderType.GEMINI_REST_API,
-                endpointUrl = "$GEMINI_REST_BASE_URL/$MODEL_GEMINI_2_5_FLASH_REST:generateContent",
+                endpointUrl = "$GEMINI_REST_BASE_URL/$MODEL_GEMINI_2_5_FLASH_LITE_REST:generateContent",
                 capabilities = setOf(
                     ModelCapability.TEXT_GENERATION,
                     ModelCapability.AUDIO_TRANSCRIPTION,
@@ -183,6 +181,26 @@ class AIModelRegistry {
                     ModelCapability.VISION_MULTIMODAL
                 ),
                 priorityRank = 2,
+                baselineExpectedLatencyMs = 360L,
+                requiresInternet = true,
+                requiresApiKey = true
+            )
+        )
+
+        // 6. Fallback Gemini 2.0 Flash REST Model
+        registerModel(
+            AIModelDescriptor(
+                modelId = MODEL_GEMINI_2_0_FLASH_REST,
+                displayName = "Gemini 2.0 Flash (REST)",
+                providerType = ModelProviderType.GEMINI_REST_API,
+                endpointUrl = "$GEMINI_REST_BASE_URL/$MODEL_GEMINI_2_0_FLASH_REST:generateContent",
+                capabilities = setOf(
+                    ModelCapability.TEXT_GENERATION,
+                    ModelCapability.AUDIO_TRANSCRIPTION,
+                    ModelCapability.TOOL_CALLING,
+                    ModelCapability.VISION_MULTIMODAL
+                ),
+                priorityRank = 3,
                 baselineExpectedLatencyMs = 450L,
                 requiresInternet = true,
                 requiresApiKey = true

@@ -170,23 +170,37 @@ fun HomeScreen(
     // Screen Sharing State & Official MediaProjection Consent Launcher
     val screenManager = remember { com.example.screen.ScreenCaptureManager.getInstance(context) }
     val isScreenSharing by screenManager.isSharingFlow.collectAsState()
+    val screenShareError by screenManager.lastErrorFlow.collectAsState()
     val requiresKeyReentry by com.example.ai.security.SecureApiKeyStore.requiresKeyReentry.collectAsState()
     val reentryMessage by com.example.ai.security.SecureApiKeyStore.reentryMessage.collectAsState()
     var showScreenPrivacyDialog by remember { mutableStateOf(false) }
     var showMessagingDialog by remember { mutableStateOf(false) }
     var showPermissionExplanationDialog by remember { mutableStateOf(false) }
+    var pendingScreenShareStart by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isScreenSharing, screenShareError, pendingScreenShareStart) {
+        if (!pendingScreenShareStart) return@LaunchedEffect
+        if (isScreenSharing) {
+            pendingScreenShareStart = false
+            android.widget.Toast.makeText(context, "Screen sharing started with Rafel", android.widget.Toast.LENGTH_SHORT).show()
+        } else if (!screenShareError.isNullOrBlank()) {
+            pendingScreenShareStart = false
+            android.widget.Toast.makeText(context, screenShareError, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
 
     val screenCaptureLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == android.app.Activity.RESULT_OK && result.data != null) {
+            pendingScreenShareStart = true
             com.example.screen.ScreenProjectionForegroundService.startWithConsent(
                 context = context,
                 resultCode = result.resultCode,
                 consentData = result.data!!
             )
-            android.widget.Toast.makeText(context, "Screen sharing started with Rafel", android.widget.Toast.LENGTH_SHORT).show()
         } else {
+            pendingScreenShareStart = false
             android.widget.Toast.makeText(context, "Screen share permission was cancelled/denied", android.widget.Toast.LENGTH_SHORT).show()
         }
     }
@@ -311,10 +325,11 @@ fun HomeScreen(
                     containerColor = ColorCanvasDark
                 ),
                 actions = {
-                    // Screen Share toggle button
+                    // Screen Share toggle button (48.dp minimum touch target)
                     IconButton(
                         onClick = {
                             if (isScreenSharing) {
+                                pendingScreenShareStart = false
                                 screenManager.stopProjection()
                                 android.widget.Toast.makeText(context, "Screen sharing stopped", android.widget.Toast.LENGTH_SHORT).show()
                             } else {
@@ -323,58 +338,76 @@ fun HomeScreen(
                         },
                         modifier = Modifier
                             .testTag("screen_share_button")
-                            .padding(end = 4.dp)
-                            .size(40.dp)
-                            .background(
-                                if (isScreenSharing) ColorNeonCyan.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.06f),
-                                CircleShape
-                            )
-                            .border(
-                                1.dp,
-                                if (isScreenSharing) ColorNeonCyan else ColorSubtleBorder,
-                                CircleShape
-                            )
+                            .size(48.dp)
                     ) {
-                        Icon(
-                            imageVector = if (isScreenSharing) Icons.Default.StopScreenShare else Icons.Default.ScreenShare,
-                            contentDescription = if (isScreenSharing) "Stop Screen Sharing" else "Share Screen with Rafel",
-                            tint = if (isScreenSharing) ColorNeonCyan else Color.White.copy(alpha = 0.9f),
-                            modifier = Modifier.size(19.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .background(
+                                    if (isScreenSharing) ColorNeonCyan.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.06f),
+                                    CircleShape
+                                )
+                                .border(
+                                    1.dp,
+                                    if (isScreenSharing) ColorNeonCyan else ColorSubtleBorder,
+                                    CircleShape
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isScreenSharing) Icons.Default.StopScreenShare else Icons.Default.ScreenShare,
+                                contentDescription = if (isScreenSharing) "Stop Screen Sharing" else "Share Screen with Rafel",
+                                tint = if (isScreenSharing) ColorNeonCyan else Color.White.copy(alpha = 0.9f),
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
                     }
 
-                    // Chat quick access button
+                    // Chat quick access button (48.dp minimum touch target)
                     IconButton(
                         onClick = onNavigateToChat,
                         modifier = Modifier
-                            .padding(end = 4.dp)
-                            .size(40.dp)
-                            .background(Color.White.copy(alpha = 0.06f), CircleShape)
-                            .border(1.dp, ColorSubtleBorder, CircleShape)
+                            .testTag("top_chat_button")
+                            .size(48.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.ChatBubbleOutline,
-                            contentDescription = "Conversation Logs",
-                            tint = Color.White.copy(alpha = 0.9f),
-                            modifier = Modifier.size(19.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .background(Color.White.copy(alpha = 0.06f), CircleShape)
+                                .border(1.dp, ColorSubtleBorder, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ChatBubbleOutline,
+                                contentDescription = "Conversation Logs",
+                                tint = Color.White.copy(alpha = 0.9f),
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
                     }
 
-                    // Settings button with clean gear icon
+                    // Settings button (48.dp minimum touch target)
                     IconButton(
                         onClick = onNavigateToSettings,
                         modifier = Modifier
-                            .padding(end = 12.dp)
-                            .size(40.dp)
-                            .background(Color.White.copy(alpha = 0.06f), CircleShape)
-                            .border(1.dp, ColorSubtleBorder, CircleShape)
+                            .testTag("top_settings_button")
+                            .padding(end = 6.dp)
+                            .size(48.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = "Settings",
-                            tint = Color.White.copy(alpha = 0.9f),
-                            modifier = Modifier.size(20.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .background(Color.White.copy(alpha = 0.06f), CircleShape)
+                                .border(1.dp, ColorSubtleBorder, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Settings,
+                                contentDescription = "Settings",
+                                tint = Color.White.copy(alpha = 0.9f),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
             )
@@ -1039,7 +1072,7 @@ private fun VoiceControlSection(
                     },
                     modifier = Modifier
                         .testTag("stop_rafel_button")
-                        .size(46.dp)
+                        .size(48.dp)
                         .background(Color(0xFFE53935).copy(alpha = 0.16f), CircleShape)
                         .border(1.dp, Color(0xFFE53935).copy(alpha = 0.40f), CircleShape)
                 ) {
@@ -1125,7 +1158,7 @@ private fun VoiceControlSection(
                     },
                     modifier = Modifier
                         .testTag("reconnect_button")
-                        .size(46.dp)
+                        .size(48.dp)
                         .background(Color.White.copy(alpha = 0.08f), CircleShape)
                         .border(1.dp, ColorSubtleBorder, CircleShape)
                 ) {
@@ -1142,7 +1175,7 @@ private fun VoiceControlSection(
                     onClick = onNavigateToChat,
                     modifier = Modifier
                         .testTag("chat_button")
-                        .size(46.dp)
+                        .size(48.dp)
                         .background(Color.White.copy(alpha = 0.08f), CircleShape)
                         .border(1.dp, ColorSubtleBorder, CircleShape)
                 ) {

@@ -272,4 +272,123 @@ class ToolIntentRoutingSafetyTest {
         assertTrue("Phone launch result must start with SUCCESS", resPhone.startsWith("SUCCESS:"))
         assertTrue("Phone launch must mention Phone", resPhone.contains("Phone"))
     }
+
+    @Test
+    fun test19_DevanagariCommands_MatchAndPassSafetyGate() {
+        val callTurn = makeTurn(transcript = "राहुल को कॉल करो", toolCallId = "dev_call_1")
+        val callIntent = AssistantIntentRouter.classifyIntent(callTurn.transcript)
+        assertEquals(AssistantIntent.CALL_CONTACT, callIntent.intent)
+        assertTrue(callIntent.explicitAction)
+        assertEquals("राहुल", callIntent.target)
+        val callDecision = ToolSafetyGate.evaluate(
+            "searchAndCallContact",
+            buildJsonObject { put("contactName", "राहुल") },
+            callTurn
+        )
+        assertTrue("Devanagari call command must be allowed", callDecision.allowed)
+
+        val waTurn = makeTurn(transcript = "अमित को व्हाट्सएप भेजो", toolCallId = "dev_wa_1")
+        val waIntent = AssistantIntentRouter.classifyIntent(waTurn.transcript)
+        assertEquals(AssistantIntent.SEND_WHATSAPP, waIntent.intent)
+        assertTrue(waIntent.explicitAction)
+        assertEquals("अमित", waIntent.target)
+        val waDecision = ToolSafetyGate.evaluate(
+            "sendWhatsAppMessage",
+            buildJsonObject { put("contactName", "अमित"); put("message", "नमस्ते") },
+            waTurn
+        )
+        assertTrue("Devanagari WhatsApp command must be allowed", waDecision.allowed)
+
+        val ytTurn = makeTurn(transcript = "यूट्यूब पर अरिजीत सिंह सर्च करो", toolCallId = "dev_yt_1")
+        val ytIntent = AssistantIntentRouter.classifyIntent(ytTurn.transcript)
+        assertEquals(AssistantIntent.SEARCH_YOUTUBE, ytIntent.intent)
+        assertTrue(ytIntent.explicitAction)
+        val ytDecision = ToolSafetyGate.evaluate(
+            "searchYouTube",
+            buildJsonObject { put("query", "अरिजीत सिंह") },
+            ytTurn
+        )
+        assertTrue("Devanagari YouTube search must be allowed", ytDecision.allowed)
+
+        val screenTurn = makeTurn(transcript = "मेरी स्क्रीन देखो", toolCallId = "dev_screen_1")
+        val screenIntent = AssistantIntentRouter.classifyIntent(screenTurn.transcript)
+        assertEquals(AssistantIntent.DESCRIBE_SCREEN, screenIntent.intent)
+        assertTrue(screenIntent.explicitAction)
+        val screenDecision = ToolSafetyGate.evaluate("describeScreen", buildJsonObject {}, screenTurn)
+        assertTrue("Devanagari describe screen command must be allowed", screenDecision.allowed)
+    }
+
+    @Test
+    fun test20_DevanagariGreetingsAndCasualStatements_Blocked() {
+        val greetingTurn = makeTurn(transcript = "नमस्ते राफेल", toolCallId = "dev_greet_1")
+        val greetingIntent = AssistantIntentRouter.classifyIntent(greetingTurn.transcript)
+        assertEquals(AssistantIntent.GREETING, greetingIntent.intent)
+        assertFalse(greetingIntent.explicitAction)
+        val greetingDecision = ToolSafetyGate.evaluate(
+            "searchAndCallContact",
+            buildJsonObject { put("contactName", "राफेल") },
+            greetingTurn
+        )
+        assertFalse("Devanagari greeting must be blocked by ToolSafetyGate", greetingDecision.allowed)
+
+        val casualTurn = makeTurn(transcript = "राहुल घर पर है", toolCallId = "dev_casual_1")
+        val casualIntent = AssistantIntentRouter.classifyIntent(casualTurn.transcript)
+        assertEquals(AssistantIntent.CONVERSATION, casualIntent.intent)
+        assertFalse(casualIntent.explicitAction)
+        val casualDecision = ToolSafetyGate.evaluate(
+            "searchAndCallContact",
+            buildJsonObject { put("contactName", "राहुल") },
+            casualTurn
+        )
+        assertFalse("Devanagari casual statement must be blocked by ToolSafetyGate", casualDecision.allowed)
+    }
+
+    @Test
+    fun test21_MultiToolSingleTurn_AllowsDistinctToolsRejectsReplayAndConsumed() {
+        val sharedExecutedIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+        val sharedConsumedFlag = AtomicBoolean(false)
+
+        val firstToolTurn = UserTurnContext(
+            userTurnId = "multi_turn_1",
+            transcript = "YouTube kholo aur DJ song search karo",
+            toolCallId = "call_1",
+            consumedFlag = sharedConsumedFlag,
+            executedToolCallIds = sharedExecutedIds
+        )
+        val firstDecision = ToolSafetyGate.evaluate(
+            "openApp",
+            buildJsonObject { put("appName", "YouTube") },
+            firstToolTurn
+        )
+        assertTrue("First tool in multi-tool turn must be allowed", firstDecision.allowed)
+
+        val secondToolTurn = UserTurnContext(
+            userTurnId = "multi_turn_1",
+            transcript = "YouTube kholo aur DJ song search karo",
+            toolCallId = "call_2",
+            consumedFlag = sharedConsumedFlag,
+            executedToolCallIds = sharedExecutedIds
+        )
+        val secondDecision = ToolSafetyGate.evaluate(
+            "searchYouTube",
+            buildJsonObject { put("query", "DJ song") },
+            secondToolTurn
+        )
+        assertTrue("Second distinct tool in same turn must be allowed", secondDecision.allowed)
+
+        val replayDecision = ToolSafetyGate.evaluate(
+            "searchYouTube",
+            buildJsonObject { put("query", "DJ song") },
+            secondToolTurn
+        )
+        assertFalse("Replaying the same toolCallId in the same turn must be denied", replayDecision.allowed)
+
+        val preConsumedTurn = makeTurn(transcript = "YouTube kholo aur DJ song search karo", toolCallId = "call_3", consumed = true)
+        val preConsumedDecision = ToolSafetyGate.evaluate(
+            "openApp",
+            buildJsonObject { put("appName", "YouTube") },
+            preConsumedTurn
+        )
+        assertFalse("Pre-consumed turn must remain denied", preConsumedDecision.allowed)
+    }
 }

@@ -33,9 +33,10 @@ import java.io.ByteArrayOutputStream
  *
  * Manages official Android MediaProjection screen capture:
  * - Requires explicit user consent via MediaProjectionManager.createScreenCaptureIntent()
- * - Captures downsampled JPEG frames at controlled intervals (avoiding battery drain / continuous recording)
- * - Encodes frames to Base64 for Gemini Multimodal Live API
- * - Proper lifecycle cleanup (releasing VirtualDisplay, ImageReader, MediaProjection)
+ * - Captures downsampled JPEG frames via OnImageAvailableListener + controlled polling
+ * - Gracefully preserves and returns the latest rendered frame even when the screen is static
+ *   and acquireLatestImage() returns null
+ * - Synchronized ImageReader lifecycle cleanup
  */
 class ScreenCaptureManager private constructor(private val context: Context) {
 
@@ -48,6 +49,7 @@ class ScreenCaptureManager private constructor(private val context: Context) {
     private var handlerThread: HandlerThread? = null
     private var backgroundHandler: Handler? = null
 
+    private val readerLock = Any()
     private val scope = CoroutineScope(Dispatchers.Default)
     private var framePollingJob: Job? = null
 
@@ -69,6 +71,7 @@ class ScreenCaptureManager private constructor(private val context: Context) {
     companion object {
         const val PREFS_NAME = "RafelPrefs"
         const val KEY_SCREEN_PRIVACY_NOTICE_ACCEPTED = "screen_privacy_notice_accepted"
+        private const val MIN_LISTENER_INTERVAL_MS = 1200L
 
         @Volatile
         private var instance: ScreenCaptureManager? = null
@@ -108,7 +111,7 @@ class ScreenCaptureManager private constructor(private val context: Context) {
         }
 
         try {
-            stopProjectionInternal(stopForegroundService = false) // Ensure clean state without stopping active projection FGS
+            stopProjectionInternal(stopForegroundService = false)
 
             val projection = mediaProjectionManager.getMediaProjection(resultCode, data)
             if (projection == null) {
@@ -119,7 +122,6 @@ class ScreenCaptureManager private constructor(private val context: Context) {
 
             mediaProjection = projection
 
-            // Register callback to cleanly handle user/system stopping projection
             projection.registerCallback(object : MediaProjection.Callback() {
                 override fun onStop() {
                     super.onStop()
@@ -133,13 +135,17 @@ class ScreenCaptureManager private constructor(private val context: Context) {
             @Suppress("DEPRECATION")
             windowManager.defaultDisplay.getRealMetrics(metrics)
 
-            val screenWidth = metrics.widthPixels
-            val screenHeight = metrics.heightPixels
-            val density = metrics.densityDpi
+            val fallbackMetrics = context.resources.displayMetrics
+            val screenWidth = (if (metrics.widthPixels > 0) metrics.widthPixels else fallbackMetrics.widthPixels)
+                .coerceAtLeast(1)
+            val screenHeight = (if (metrics.heightPixels > 0) metrics.heightPixels else fallbackMetrics.heightPixels)
+                .coerceAtLeast(1)
+            val density = (if (metrics.densityDpi > 0) metrics.densityDpi else fallbackMetrics.densityDpi)
+                .coerceAtLeast(DisplayMetrics.DENSITY_DEFAULT)
 
-            // Scale down resolution for optimal Gemini Live latency and memory efficiency (max 720p width)
-            val targetWidth = if (screenWidth > 720) 720 else screenWidth
+            val targetWidth = (if (screenWidth > 720) 720 else screenWidth).coerceAtLeast(1)
             val targetHeight = (screenHeight * (targetWidth.toFloat() / screenWidth.toFloat())).toInt()
+                .coerceAtLeast(1)
 
             val thread = HandlerThread("RafelScreenCaptureThread").apply { start() }
             handlerThread = thread
@@ -152,7 +158,18 @@ class ScreenCaptureManager private constructor(private val context: Context) {
                 PixelFormat.RGBA_8888,
                 2
             )
-            imageReader = reader
+            synchronized(readerLock) {
+                imageReader = reader
+            }
+
+            reader.setOnImageAvailableListener({ availableReader ->
+                val now = System.currentTimeMillis()
+                val shouldEncode = _latestFrameBase64.value == null ||
+                    (now - _latestFrameTimestamp.value >= MIN_LISTENER_INTERVAL_MS)
+                if (shouldEncode) {
+                    acquireAndEncodeFromReader(availableReader)
+                }
+            }, handler)
 
             virtualDisplay = projection.createVirtualDisplay(
                 "RafelScreenSharing",
@@ -170,7 +187,6 @@ class ScreenCaptureManager private constructor(private val context: Context) {
             onSharingStateChanged?.invoke(true)
             RafelLogger.logDiagnostic("Screen capture started: ${targetWidth}x${targetHeight} @ ${density}dpi")
 
-            // Start controlled frame capture interval (e.g. capture 1 frame every 4 seconds)
             startControlledFramePolling()
             return true
         } catch (e: Exception) {
@@ -182,62 +198,96 @@ class ScreenCaptureManager private constructor(private val context: Context) {
     }
 
     /**
-     * Captures the current visible frame immediately (on-demand), useful when user asks "What's on my screen?".
+     * Captures the current visible frame immediately (on-demand), or returns the most recent
+     * cached frame when the screen is static and VirtualDisplay has not emitted a new frame.
      */
     fun captureCurrentFrame(): String? {
-        val reader = imageReader ?: return null
-        var image: Image? = null
-        try {
-            image = reader.acquireLatestImage()
-            if (image == null) return _latestFrameBase64.value
+        val reader = synchronized(readerLock) { imageReader } ?: return _latestFrameBase64.value
+        val captured = acquireAndEncodeFromReader(reader)
+        if (captured != null) {
+            return captured
+        }
 
-            val planes = image.planes
-            val buffer = planes[0].buffer
-            val pixelStride = planes[0].pixelStride
-            val rowStride = planes[0].rowStride
-            val rowPadding = rowStride - pixelStride * image.width
-
-            val bitmap = Bitmap.createBitmap(
-                image.width + rowPadding / pixelStride,
-                image.height,
-                Bitmap.Config.ARGB_8888
-            )
-            bitmap.copyPixelsFromBuffer(buffer)
-
-            // Crop out padding if needed
-            val cleanBitmap = if (rowPadding > 0) {
-                Bitmap.createBitmap(bitmap, 0, 0, image.width, image.height).also {
-                    bitmap.recycle()
+        // If projection just started and the very first frame is still rendering onto VirtualDisplay,
+        // wait briefly (up to ~500ms) for the initial frame instead of immediately failing.
+        if (_isSharing.value && _latestFrameBase64.value == null) {
+            repeat(5) {
+                try {
+                    Thread.sleep(100L)
+                } catch (_: InterruptedException) {
+                    return _latestFrameBase64.value
                 }
-            } else {
-                bitmap
+                val retryFrame = _latestFrameBase64.value ?: acquireAndEncodeFromReader(reader)
+                if (retryFrame != null) {
+                    return retryFrame
+                }
             }
+        }
+        return _latestFrameBase64.value
+    }
 
-            val outputStream = ByteArrayOutputStream()
-            cleanBitmap.compress(Bitmap.CompressFormat.JPEG, 75, outputStream)
-            cleanBitmap.recycle()
+    private fun acquireAndEncodeFromReader(reader: ImageReader): String? {
+        var image: Image? = null
+        return synchronized(readerLock) {
+            if (!_isSharing.value || imageReader !== reader) {
+                return@synchronized _latestFrameBase64.value
+            }
+            try {
+                image = reader.acquireLatestImage()
+                val img = image ?: return@synchronized _latestFrameBase64.value
 
-            val base64 = Base64.encodeToString(outputStream.toByteArray(), Base64.NO_WRAP)
-            _latestFrameBase64.value = base64
-            _latestFrameTimestamp.value = System.currentTimeMillis()
-            onFrameCaptured?.invoke(base64)
-            return base64
-        } catch (e: Exception) {
-            RafelLogger.logError("Error capturing screen frame: ${e.message}", e)
-            return _latestFrameBase64.value
-        } finally {
-            image?.close()
+                val planes = img.planes
+                if (planes.isEmpty()) return@synchronized _latestFrameBase64.value
+                val buffer = planes[0].buffer
+                val pixelStride = planes[0].pixelStride
+                val rowStride = planes[0].rowStride
+                if (pixelStride <= 0 || img.width <= 0 || img.height <= 0) {
+                    return@synchronized _latestFrameBase64.value
+                }
+                val rowPadding = (rowStride - pixelStride * img.width).coerceAtLeast(0)
+
+                val bitmap = Bitmap.createBitmap(
+                    img.width + rowPadding / pixelStride,
+                    img.height,
+                    Bitmap.Config.ARGB_8888
+                )
+                bitmap.copyPixelsFromBuffer(buffer)
+
+                val cleanBitmap = if (rowPadding > 0) {
+                    Bitmap.createBitmap(bitmap, 0, 0, img.width, img.height).also {
+                        bitmap.recycle()
+                    }
+                } else {
+                    bitmap
+                }
+
+                val outputStream = ByteArrayOutputStream()
+                cleanBitmap.compress(Bitmap.CompressFormat.JPEG, 75, outputStream)
+                cleanBitmap.recycle()
+
+                val base64 = Base64.encodeToString(outputStream.toByteArray(), Base64.NO_WRAP)
+                _latestFrameBase64.value = base64
+                _latestFrameTimestamp.value = System.currentTimeMillis()
+                onFrameCaptured?.invoke(base64)
+                base64
+            } catch (e: Exception) {
+                RafelLogger.logError("Error capturing screen frame: ${e.message}", e)
+                _latestFrameBase64.value
+            } finally {
+                try {
+                    image?.close()
+                } catch (_: Exception) {}
+            }
         }
     }
 
     /**
-     * Controlled polling loop captures frames periodically at 4-second intervals.
-     * Prevents continuous CPU/battery burn while keeping Gemini Live context fresh.
+     * Controlled polling loop keeps Gemini Live screen context refreshed at 4-second intervals
+     * even on static screens where OnImageAvailableListener doesn't repeatedly fire.
      */
     private fun startControlledFramePolling() {
         framePollingJob?.cancel()
         framePollingJob = scope.launch {
-            // Initial delay to let the virtual display render first frame
             delay(800L)
             while (isActive && _isSharing.value) {
                 try {
@@ -248,7 +298,7 @@ class ScreenCaptureManager private constructor(private val context: Context) {
                 } catch (e: Exception) {
                     RafelLogger.logError("Periodic frame capture failed: ${e.message}")
                 }
-                delay(4000L) // 4-second controlled interval
+                delay(4000L)
             }
         }
     }
@@ -264,15 +314,21 @@ class ScreenCaptureManager private constructor(private val context: Context) {
         framePollingJob?.cancel()
         framePollingJob = null
 
+        val wasSharing = _isSharing.value
+        _isSharing.value = false
+
         try {
             virtualDisplay?.release()
         } catch (_: Exception) {}
         virtualDisplay = null
 
-        try {
-            imageReader?.close()
-        } catch (_: Exception) {}
-        imageReader = null
+        synchronized(readerLock) {
+            try {
+                imageReader?.setOnImageAvailableListener(null, null)
+                imageReader?.close()
+            } catch (_: Exception) {}
+            imageReader = null
+        }
 
         try {
             handlerThread?.quitSafely()
@@ -285,9 +341,8 @@ class ScreenCaptureManager private constructor(private val context: Context) {
         } catch (_: Exception) {}
         mediaProjection = null
 
-        val wasSharing = _isSharing.value
-        _isSharing.value = false
         _latestFrameBase64.value = null
+        _latestFrameTimestamp.value = 0L
         if (wasSharing) {
             if (stopForegroundService) {
                 ScreenProjectionForegroundService.stop(context)

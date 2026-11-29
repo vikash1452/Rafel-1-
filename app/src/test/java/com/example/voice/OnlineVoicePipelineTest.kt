@@ -21,7 +21,7 @@ class OnlineVoicePipelineTest {
     fun testAudioCaptureAndModelConfiguration() {
         assertEquals(16000, VoiceConfig.SAMPLE_RATE_IN)
         assertEquals(24000, VoiceConfig.SAMPLE_RATE_OUT)
-        assertEquals("models/gemini-3.8-live", VoiceConfig.GEMINI_LIVE_MODEL)
+        assertEquals("models/gemini-2.5-flash-native-audio-preview-12-2025", VoiceConfig.GEMINI_LIVE_MODEL)
         assertEquals("Sulafat", VoiceConfig.GEMINI_VOICE_NAME)
         assertEquals(640, VoiceConfig.CHUNK_SIZE_SAMPLES)
         assertTrue("Silence normal timeout should be in fast conversational range", VoiceConfig.END_SILENCE_NORMAL_MS in 280L..600L)

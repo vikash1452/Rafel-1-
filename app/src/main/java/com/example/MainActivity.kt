@@ -24,7 +24,7 @@ class MainActivity : ComponentActivity() {
     ) { permissions ->
         val micGranted = permissions[Manifest.permission.RECORD_AUDIO] == true
         if (micGranted) {
-            RafelLogger.logMic("Record audio permission granted by user.")
+            RafelLogger.logDiagnostic("Record audio permission granted by user.")
         } else {
             RafelLogger.logError("Record audio permission was denied by user.")
         }

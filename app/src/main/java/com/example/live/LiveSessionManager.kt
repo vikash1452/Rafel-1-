@@ -18,14 +18,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
-import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -521,9 +518,19 @@ class LiveSessionManager(
 
     @Synchronized
     fun startSession(overrideModel: String? = null) {
+        startSessionInternal(overrideModel = overrideModel, preserveFallbacks = false)
+    }
+
+    @Synchronized
+    private fun startSessionInternal(overrideModel: String? = null, preserveFallbacks: Boolean = false) {
         if (webSocket != null) {
             RafelLogger.logDiagnostic("startSession ignored: webSocket already active")
             return
+        }
+
+        if (!preserveFallbacks) {
+            useMinimalSetupFallback = false
+            useV1BetaFallback = false
         }
 
         if (!aiModelManager.cloudInferenceEnabled.value || !aiModelManager.healthMonitor.isOnline.value) {
@@ -559,7 +566,7 @@ class LiveSessionManager(
             )
             val candidate = routed.selectedModel?.liveSetupModelName ?: VoiceConfig.GEMINI_LIVE_MODEL
             if (wsEndpointOverride == null) {
-                // Production cloud endpoint: skip obsolete models/gemini-3.8-live directly to avoid wasted 1008 round-trip
+                // Production cloud endpoint: skip unsupported model IDs directly to avoid wasted 1008 round-trips
                 com.example.ai.router.AIModelRegistry.sanitizeSupportedModelId(
                     candidate,
                     com.example.ai.router.ModelProviderType.GEMINI_LIVE_WS
@@ -569,7 +576,6 @@ class LiveSessionManager(
             }
         }
         sessionConnectStartTimeMs.set(System.currentTimeMillis())
-        RafelLogger.logLiveSessionCreated(sessionId)
         isSetupComplete = false
         RafelLiveDiagnostics.setupComplete.value = false
         updateState(RafelVoiceState.WAITING_FOR_AI)
@@ -603,12 +609,7 @@ class LiveSessionManager(
                 RafelLiveDiagnostics.onlineOrOfflineMode.value = "ONLINE"
                 RafelLiveDiagnostics.apiKeyConfigured.value = "YES"
                 RafelLiveDiagnostics.sessionId.value = sessionId
-                RafelLogger.logLiveConnect()
-                RafelLogger.logLiveConnectSuccess(sessionId)
                 RafelLogger.logLiveSessionConnected(sessionId)
-                RafelLogger.logRafelLive("SESSION_CONNECTED", "sessionId=$sessionId")
-                RafelLogger.trace4GeminiSessionState("CONNECTED")
-                RafelLogger.logLive("session connected (id=$sessionId)")
                 RafelLogger.logGeminiConnection("[WS_OPEN] WebSocket connected successfully for session #$sessionId.")
                 isSetupComplete = false
                 sendSetupMessage(webSocket, sessionId)
@@ -652,7 +653,7 @@ class LiveSessionManager(
                     useV1BetaFallback = true
                     this@LiveSessionManager.webSocket = null
                     isSetupComplete = false
-                    startSession(overrideModel = activeModelInUse)
+                    startSessionInternal(overrideModel = activeModelInUse, preserveFallbacks = true)
                     return
                 }
 
@@ -661,7 +662,7 @@ class LiveSessionManager(
                     useMinimalSetupFallback = true
                     this@LiveSessionManager.webSocket = null
                     isSetupComplete = false
-                    startSession(overrideModel = activeModelInUse)
+                    startSessionInternal(overrideModel = activeModelInUse, preserveFallbacks = true)
                     return
                 }
 
@@ -676,22 +677,21 @@ class LiveSessionManager(
                         elapsedBeforeFailureMs = elapsedMs
                     )
                     val nextFallbackModel = fallbackDescriptor?.liveSetupModelName ?: when (activeModelInUse) {
-                        VoiceConfig.GEMINI_LIVE_MODEL -> "models/gemini-2.5-flash-native-audio-preview-12-2025"
-                        "models/gemini-2.5-flash-native-audio-preview-12-2025" -> "models/gemini-2.0-flash-exp"
+                        VoiceConfig.GEMINI_LIVE_MODEL -> com.example.ai.router.AIModelRegistry.MODEL_GEMINI_2_0_FLASH_LIVE_001
+                        com.example.ai.router.AIModelRegistry.MODEL_GEMINI_2_0_FLASH_LIVE_001 -> com.example.ai.router.AIModelRegistry.MODEL_GEMINI_2_0_FLASH_EXP
                         else -> null
                     }
                     if (nextFallbackModel != null && nextFallbackModel != activeModelInUse) {
                         android.util.Log.i("RAFEL-WS", "Model $activeModelInUse rejected in onClosing ($code). Automatically falling back to $nextFallbackModel...")
                         this@LiveSessionManager.webSocket = null
                         isSetupComplete = false
-                        startSession(overrideModel = nextFallbackModel)
+                        startSessionInternal(overrideModel = nextFallbackModel, preserveFallbacks = false)
                         return
                     }
                 }
 
                 val formattedErr = "Gemini Live Error:\nHTTP/code: $code\nmessage: Closing: $reason\ncloseCode: $code\ncloseReason: $reason"
                 RafelLiveDiagnostics.lastWebSocketError.value = formattedErr
-                RafelLogger.logLiveCloseDetailed(code, reason, code == 1000, false, _rafelState.value.name)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -742,7 +742,7 @@ class LiveSessionManager(
                     useV1BetaFallback = true
                     this@LiveSessionManager.webSocket = null
                     isSetupComplete = false
-                    startSession(overrideModel = activeModelInUse)
+                    startSessionInternal(overrideModel = activeModelInUse, preserveFallbacks = true)
                     return
                 }
                 val elapsedBeforeFail = (System.currentTimeMillis() - sessionConnectStartTimeMs.get()).coerceAtLeast(1L)
@@ -765,7 +765,7 @@ class LiveSessionManager(
                 isSetupComplete = false
                 if (nextFallback != null) {
                     android.util.Log.i("RAFEL-WS", "Auto-switching Live model from $activeModelInUse to ${nextFallback.liveSetupModelName} after connection failure...")
-                    startSession(overrideModel = nextFallback.liveSetupModelName)
+                    startSessionInternal(overrideModel = nextFallback.liveSetupModelName, preserveFallbacks = false)
                     return
                 }
 
@@ -788,7 +788,7 @@ class LiveSessionManager(
                     useV1BetaFallback = true
                     this@LiveSessionManager.webSocket = null
                     isSetupComplete = false
-                    startSession(overrideModel = activeModelInUse)
+                    startSessionInternal(overrideModel = activeModelInUse, preserveFallbacks = true)
                     return
                 }
 
@@ -797,7 +797,7 @@ class LiveSessionManager(
                     useMinimalSetupFallback = true
                     this@LiveSessionManager.webSocket = null
                     isSetupComplete = false
-                    startSession(overrideModel = activeModelInUse)
+                    startSessionInternal(overrideModel = activeModelInUse, preserveFallbacks = true)
                     return
                 }
 
@@ -813,15 +813,15 @@ class LiveSessionManager(
                         elapsedBeforeFailureMs = elapsedMs
                     )
                     val nextFallbackModel = fallbackDescriptor?.liveSetupModelName ?: when (activeModelInUse) {
-                        VoiceConfig.GEMINI_LIVE_MODEL -> "models/gemini-2.5-flash-native-audio-preview-12-2025"
-                        "models/gemini-2.5-flash-native-audio-preview-12-2025" -> "models/gemini-2.0-flash-exp"
+                        VoiceConfig.GEMINI_LIVE_MODEL -> com.example.ai.router.AIModelRegistry.MODEL_GEMINI_2_0_FLASH_LIVE_001
+                        com.example.ai.router.AIModelRegistry.MODEL_GEMINI_2_0_FLASH_LIVE_001 -> com.example.ai.router.AIModelRegistry.MODEL_GEMINI_2_0_FLASH_EXP
                         else -> null
                     }
                     if (nextFallbackModel != null && nextFallbackModel != activeModelInUse) {
                         android.util.Log.i("RAFEL-WS", "Model $activeModelInUse rejected ($code). Automatically falling back to $nextFallbackModel...")
                         this@LiveSessionManager.webSocket = null
                         isSetupComplete = false
-                        startSession(overrideModel = nextFallbackModel)
+                        startSessionInternal(overrideModel = nextFallbackModel, preserveFallbacks = false)
                         return
                     }
                 }
@@ -835,7 +835,6 @@ class LiveSessionManager(
                 android.util.Log.e("RAFEL-DIAGNOSTIC", "WEBSOCKET_ERROR: $formattedErr")
                 RafelLiveDiagnostics.lastWebSocketError.value = formattedErr
                 RafelLogger.logLiveSessionClosed(sessionId, code, reason)
-                RafelLogger.logLive("session closed (code=$code, reason=$reason, id=$sessionId)")
                 addMessage(formattedErr)
                 updateState(RafelVoiceState.ERROR)
                 this@LiveSessionManager.webSocket = null
@@ -922,7 +921,6 @@ PHONE TOOLS (SILENT & NATURAL):
 
         RafelLogger.logGeminiConnection("Sending setup message with model $activeModelInUse (sessionId=$sessionId)")
         RafelLogger.logDiagnostic("Sending setup message with model $activeModelInUse (sessionId=$sessionId)")
-        RafelLogger.logLiveSetupSent(activeModelInUse)
         ws.send(setupMsg.toString())
     }
 
@@ -1057,7 +1055,6 @@ PHONE TOOLS (SILENT & NATURAL):
             RafelLiveDiagnostics.serverMessageCount.value++
 
             if (jsonMsg.containsKey("error")) {
-                RafelLogger.logLiveMessage("error")
                 val errObj = jsonMsg["error"]?.jsonObject
                 val errMsg = com.example.ai.router.AIModelManager.redactSecrets(
                     errObj?.get("message")?.jsonPrimitive?.content ?: text,
@@ -1100,7 +1097,6 @@ PHONE TOOLS (SILENT & NATURAL):
             }
 
             if (jsonMsg.containsKey("setupComplete") || jsonMsg.containsKey("setup_complete")) {
-                RafelLogger.logLiveMessage("setupComplete")
                 isSetupComplete = true
                 val connectElapsedMs = if (sessionConnectStartTimeMs.get() > 0L) {
                     (System.currentTimeMillis() - sessionConnectStartTimeMs.get()).coerceAtLeast(1L)
@@ -1113,8 +1109,6 @@ PHONE TOOLS (SILENT & NATURAL):
                 android.util.Log.i("RAFEL-DIAGNOSTIC", "SETUP_COMPLETE: session ready, model=$activeModelInUse, connectTime=${connectElapsedMs}ms")
                 RafelLiveDiagnostics.setupComplete.value = true
                 RafelLiveDiagnostics.log("SETUP_COMPLETE")
-                RafelLogger.logRafelLive("SETUP_COMPLETE", "sessionId=$sessionId model=$activeModelInUse")
-                RafelLogger.logLiveSetupAcknowledged()
                 RafelLogger.logLiveSessionSetupComplete(sessionId)
                 RafelLogger.logGeminiConnection("Gemini Live setup complete for session #$sessionId. Ready for real-time conversation.")
                 RafelLogger.logDiagnostic("Gemini Live setup complete (sessionId=$sessionId)")
@@ -1125,7 +1119,6 @@ PHONE TOOLS (SILENT & NATURAL):
 
             val serverContent = jsonMsg["serverContent"]?.jsonObject ?: jsonMsg["server_content"]?.jsonObject
             if (serverContent != null) {
-                RafelLogger.logLiveMessage("serverContent")
                 RafelLiveDiagnostics.serverContentReceived.value = true
                 RafelLiveDiagnostics.log("SERVER_CONTENT_RECEIVED")
 
@@ -1204,9 +1197,6 @@ PHONE TOOLS (SILENT & NATURAL):
                     }
                     RafelLiveDiagnostics.modelTurnReceived.value = true
                     RafelLiveDiagnostics.log("MODEL_TURN_RECEIVED")
-                    RafelLogger.trace5GeminiResponseReceived("modelTurn received")
-                    RafelLogger.logLive("response received")
-                    RafelLogger.trackGeminiResponseStarted()
                 }
 
                 modelTurn?.get("parts")?.jsonArray?.forEach { partElement ->
@@ -1235,13 +1225,6 @@ PHONE TOOLS (SILENT & NATURAL):
                                 aiModelManager.recordTimeToFirstAudioChunk(activeModelInUse, ttfa)
                             }
 
-                            android.util.Log.i("RAFEL-DIAGNOSTIC", "MODEL_AUDIO_RECEIVED: chunk=#$chunkIndex, bytes=${rawBytes.size}, total=$totalBytes, MIME=audio/pcm;rate=24000")
-                            android.util.Log.i("RAFEL-AUDIO", "[AUDIO] CHUNK #$chunkIndex")
-                            android.util.Log.i("RAFEL-AUDIO", "[AUDIO] totalChunks: $chunkIndex")
-                            android.util.Log.i("RAFEL-AUDIO", "[AUDIO] totalBytes: $totalBytes")
-                            android.util.Log.i("RAFEL-PIPE", "7. MODEL_AUDIO_RECEIVED: ${rawBytes.size} bytes (chunk=#$chunkIndex, genId=${currentGenerationId.get()})")
-                            RafelLogger.logDiagnostic("[AUDIO] CHUNK #$chunkIndex (${rawBytes.size} bytes, total=$totalBytes)")
-
                             val genId = currentGenerationId.get()
                             onAudioOut(genId, rawBytes)
                         } catch (e: Exception) {
@@ -1261,7 +1244,6 @@ PHONE TOOLS (SILENT & NATURAL):
                                 currentTurnAssistantText.append(cleanPart)
                                 if (BuildConfig.DEBUG) {
                                     android.util.Log.i("RAFEL-PIPE", "6. MODEL_TEXT_TRANSCRIPT: \"$cleanPart\"")
-                                    RafelLogger.logRafelLive("TEXT_RESPONSE_RECEIVED", "text=\"$cleanPart\"")
                                 }
                                 appendAssistantText(cleanPart)
                             }
@@ -1300,71 +1282,25 @@ PHONE TOOLS (SILENT & NATURAL):
                     val queueBytes = getPlaybackQueueBytes?.invoke() ?: 0L
                     val effectiveTurnId = if (lastTurnId.isNotBlank()) lastTurnId else (currentTurn?.turnId ?: "turn_$genId")
                     val respText = currentTurnAssistantText.toString().trim()
-                    val sttResult = serverInputTranscript
-                    val sttErr = debugSttError ?: "No transcript generated"
 
                     if (BuildConfig.DEBUG) {
-                        android.util.Log.i("RAFEL-DEBUG", "=== TURN DIAGNOSTIC LOG ===")
-                        android.util.Log.i("RAFEL-DEBUG", "[REAL_TURN]\ngenerationId=$genId\nturnId=$effectiveTurnId")
-                        android.util.Log.i("RAFEL-DEBUG", "[MIC]\nbytes=$lastTurnPcmBytes\ndurationMs=$lastTurnDurationMs\nsampleRate=16000\nchannels=1")
-                        if (sttResult != null) {
-                            android.util.Log.i("RAFEL-DEBUG", "[DEBUG_STT]\ntranscript=$sttResult")
-                        } else {
-                            android.util.Log.i("RAFEL-DEBUG", "[DEBUG_STT_ERROR]\nerror=$sttErr")
-                        }
-                        android.util.Log.i("RAFEL-DEBUG", "[GEMINI]\nmodel=$activeModelInUse\nresponseText=$respText")
-                        android.util.Log.i("RAFEL-DEBUG", "[AUDIO]\nchunks=$totalChunks\nbytes=$totalBytes\ngenerationId=$genId")
-                        android.util.Log.i("RAFEL-DEBUG", "[TURN]\ncomplete=true\ninterrupted=false")
-
-                        android.util.Log.i("RAFEL-EVIDENCE", "=== RAW CONVERSATION TURN EVIDENCE ===")
-                        if (sttResult != null) {
-                            android.util.Log.i("RAFEL-EVIDENCE", "DEBUG STT: $sttResult")
-                        } else {
-                            android.util.Log.i("RAFEL-EVIDENCE", "DEBUG STT ERROR: $sttErr")
-                        }
-                        android.util.Log.i("RAFEL-EVIDENCE", "GEMINI RESPONSE: $respText")
-                        android.util.Log.i("RAFEL-EVIDENCE", "AUDIO CHUNKS: $totalChunks")
-                        android.util.Log.i("RAFEL-EVIDENCE", "TURN ID: $effectiveTurnId")
-                        android.util.Log.i("RAFEL-EVIDENCE", "GENERATION ID: $genId")
-                        android.util.Log.i("RAFEL-EVIDENCE", "TURN COMPLETE: YES")
-                        android.util.Log.i("RAFEL-EVIDENCE", "INTERRUPTED: NO")
-                        android.util.Log.i("RAFEL-EVIDENCE", "ERROR: NONE")
-
                         val liveTranscript = liveInputTranscript ?: "TRANSCRIPTION_UNAVAILABLE"
-                        val debugTranscript = sttResult ?: "DEBUG_STT_UNAVAILABLE"
                         val debugHistory = com.example.conversation.RafelConversationManager.getInstance(context).getDebugHistoryRedacted(limit = 10)
-                        val sysPromptSummary = "Rafel Persona (Young adult Indian female AI companion, natural Hindi/Hinglish, contextual continuity without repetition)"
                         val routerDec = if (lastToolName != null) "TOOL_EXECUTION ($lastToolName)" else "DIRECT_CONVERSATION"
                         val finalResp = if (lastToolResult != null) lastToolResult!! else respText
 
                         android.util.Log.i("RAFEL-DIAGNOSTIC", "=== LIVE CONVERSATION DEBUG TRACE ===")
-                        android.util.Log.i("RAFEL-DIAGNOSTIC", "TURN_ID: $effectiveTurnId")
-                        android.util.Log.i("RAFEL-DIAGNOSTIC", "RAW_AUDIO_METADATA: sampleRate=16000, channels=1, bytes=$lastTurnPcmBytes, durationMs=$lastTurnDurationMs")
-                        android.util.Log.i("RAFEL-DIAGNOSTIC", "GEMINI_AUDIO_INPUT: realtimeInput.audio (audio/pcm;rate=16000, chunks=$currentTurnChunkCount)")
+                        android.util.Log.i("RAFEL-DIAGNOSTIC", "TURN_ID: $effectiveTurnId, genId=$genId, model=$activeModelInUse")
+                        android.util.Log.i("RAFEL-DIAGNOSTIC", "RAW_AUDIO_METADATA: sampleRate=16000, channels=1, bytes=$lastTurnPcmBytes, durationMs=$lastTurnDurationMs, chunks=$currentTurnChunkCount")
                         android.util.Log.i("RAFEL-DIAGNOSTIC", "LIVE_INPUT_TRANSCRIPT: $liveTranscript")
-                        android.util.Log.i("RAFEL-DIAGNOSTIC", "DEBUG_STT_TRANSCRIPT: $debugTranscript")
-                        android.util.Log.i("RAFEL-DIAGNOSTIC", "ACTIVE_SYSTEM_INSTRUCTION: $sysPromptSummary")
                         android.util.Log.i("RAFEL-DIAGNOSTIC", "CONVERSATION_HISTORY: [${debugHistory.joinToString(" | ")}]")
                         android.util.Log.i("RAFEL-DIAGNOSTIC", "ROUTER_DECISION: $routerDec")
                         android.util.Log.i("RAFEL-DIAGNOSTIC", "MODEL_RESPONSE: $respText")
                         android.util.Log.i("RAFEL-DIAGNOSTIC", "FINAL_SPOKEN_TEXT: $finalResp")
-                        android.util.Log.i("RAFEL-DIAGNOSTIC", "PLAYBACK_GENERATION_ID: $genId")
-
-                        if (lastToolName == null) {
-                            val inputReported = if (liveTranscript != "TRANSCRIPTION_UNAVAILABLE") liveTranscript else debugTranscript
-                            android.util.Log.i("RAFEL-ROUTER", "=== REQUEST ROUTER DIAGNOSTIC ===")
-                            android.util.Log.i("RAFEL-ROUTER", "[REQUEST]\ntranscript=$inputReported\nintent=CONVERSATIONAL_CHAT\nrouterDecision=DIRECT_CONVERSATION\ntoolSelected=NONE\ntoolArguments={}\nconversationContextUsed=true")
-                            android.util.Log.i("RAFEL-ROUTER", "[RESPONSE]\nmodelText=$respText\ntoolResult=NONE\nfinalResponse=$respText")
-                        }
                     }
 
                     cancelTurnTimeout()
                     android.util.Log.i("RAFEL-DIAGNOSTIC", "TURN_COMPLETE: genId=$genId, totalChunks=$totalChunks, totalBytes=$totalBytes")
-                    android.util.Log.i("RAFEL-TURN", "[TURN] MODEL_TURN_COMPLETED")
-                    android.util.Log.i("RAFEL-PIPE", "8. TURN_COMPLETE (genId=$genId, totalChunks=$totalChunks, totalBytes=$totalBytes, queueBytes=$queueBytes)")
-                    android.util.Log.i("RAFEL-AUDIO", "[AUDIO] totalChunks: $totalChunks")
-                    android.util.Log.i("RAFEL-AUDIO", "[AUDIO] totalBytes: $totalBytes")
-                    android.util.Log.i("RAFEL-AUDIO", "[AUDIO] playbackQueueBytes: $queueBytes")
                     RafelLogger.logDiagnostic("[TURN] MODEL_TURN_COMPLETED (chunks=$totalChunks, bytes=$totalBytes, queueBytes=$queueBytes)")
 
                     modelTurnInProgress.set(false)
@@ -1387,7 +1323,6 @@ PHONE TOOLS (SILENT & NATURAL):
             }
 
             if (jsonMsg.containsKey("toolCall")) {
-                RafelLogger.logLiveMessage("toolCall")
                 val toolCallObj = jsonMsg["toolCall"]?.jsonObject
                 val functionCalls = toolCallObj?.get("functionCalls")?.jsonArray
 
@@ -1402,11 +1337,10 @@ PHONE TOOLS (SILENT & NATURAL):
             }
 
             if (jsonMsg.containsKey("toolCallCancellation")) {
-                RafelLogger.logLiveMessage("toolCallCancellation")
+                RafelLogger.logDiagnostic("Server sent toolCallCancellation")
             }
 
             if (jsonMsg.containsKey("goAway")) {
-                RafelLogger.logLiveMessage("goAway")
                 RafelLogger.logLiveError("Server sent goAway signal (session expiring).")
                 RafelLiveDiagnostics.lastFallbackReason.value = "Server goAway (session expiring) — reconnecting"
                 if (!modelTurnInProgress.get()) {
@@ -1424,7 +1358,8 @@ PHONE TOOLS (SILENT & NATURAL):
         var endTimeMs: Long = 0L,
         @Volatile var isFrozen: Boolean = false,
         @Volatile var transcript: String? = null,
-        val consumed: AtomicBoolean = AtomicBoolean(false)
+        val consumed: AtomicBoolean = AtomicBoolean(false),
+        val executedToolCallIds: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
     )
 
     private val turnSeqCounter = AtomicLong(0L)
@@ -1435,186 +1370,25 @@ PHONE TOOLS (SILENT & NATURAL):
     fun getCurrentSessionId(): Long = currentSessionId.get()
     fun getActiveModel(): String = activeModelInUse
 
-    private val currentTurnDigest = java.security.MessageDigest.getInstance("SHA-256")
     private var currentTurnChunkCount = 0
-    private val sentChunkHashes = java.util.Collections.synchronizedSet(mutableSetOf<String>())
-    @Volatile private var serverInputTranscript: String? = null
     @Volatile private var liveInputTranscript: String? = null
-    @Volatile private var debugSttError: String? = null
     @Volatile private var currentTurnAssistantText = StringBuilder()
     @Volatile private var currentTurnOutputTranscript = StringBuilder()
-    private val currentTurnPcmBuffer = ByteArrayOutputStream()
     @Volatile private var lastTurnDurationMs: Long = 0L
     @Volatile private var lastTurnPcmBytes: Long = 0L
     @Volatile private var lastTurnId: String = ""
-
-    private fun addWavHeader(pcmData: ByteArray, sampleRate: Int = 16000, channels: Int = 1): ByteArray {
-        val totalDataLen = pcmData.size + 36
-        val byteRate = sampleRate * channels * 2
-        val header = ByteArray(44)
-        header[0] = 'R'.code.toByte()
-        header[1] = 'I'.code.toByte()
-        header[2] = 'F'.code.toByte()
-        header[3] = 'F'.code.toByte()
-        header[4] = (totalDataLen and 0xff).toByte()
-        header[5] = ((totalDataLen shr 8) and 0xff).toByte()
-        header[6] = ((totalDataLen shr 16) and 0xff).toByte()
-        header[7] = ((totalDataLen shr 24) and 0xff).toByte()
-        header[8] = 'W'.code.toByte()
-        header[9] = 'A'.code.toByte()
-        header[10] = 'V'.code.toByte()
-        header[11] = 'E'.code.toByte()
-        header[12] = 'f'.code.toByte()
-        header[13] = 'm'.code.toByte()
-        header[14] = 't'.code.toByte()
-        header[15] = ' '.code.toByte()
-        header[16] = 16
-        header[17] = 0
-        header[18] = 0
-        header[19] = 0
-        header[20] = 1 // PCM
-        header[21] = 0
-        header[22] = channels.toByte()
-        header[23] = 0
-        header[24] = (sampleRate and 0xff).toByte()
-        header[25] = ((sampleRate shr 8) and 0xff).toByte()
-        header[26] = ((sampleRate shr 16) and 0xff).toByte()
-        header[27] = ((sampleRate shr 24) and 0xff).toByte()
-        header[28] = (byteRate and 0xff).toByte()
-        header[29] = ((byteRate shr 8) and 0xff).toByte()
-        header[30] = ((byteRate shr 16) and 0xff).toByte()
-        header[31] = ((byteRate shr 24) and 0xff).toByte()
-        header[32] = (channels * 2).toByte()
-        header[33] = 0
-        header[34] = 16 // 16 bits per sample
-        header[35] = 0
-        header[36] = 'd'.code.toByte()
-        header[37] = 'a'.code.toByte()
-        header[38] = 't'.code.toByte()
-        header[39] = 'a'.code.toByte()
-        header[40] = (pcmData.size and 0xff).toByte()
-        header[41] = ((pcmData.size shr 8) and 0xff).toByte()
-        header[42] = ((pcmData.size shr 16) and 0xff).toByte()
-        header[43] = ((pcmData.size shr 24) and 0xff).toByte()
-
-        val wav = ByteArray(44 + pcmData.size)
-        System.arraycopy(header, 0, wav, 0, 44)
-        System.arraycopy(pcmData, 0, wav, 44, pcmData.size)
-        return wav
-    }
-
-    private fun triggerDebugStt(pcmBytes: ByteArray) {
-        if (pcmBytes.isEmpty()) {
-            debugSttError = "PCM buffer was empty (0 bytes)"
-            serverInputTranscript = null
-            android.util.Log.e("RAFEL-DEBUG", "[DEBUG_STT_ERROR] error=$debugSttError")
-            return
-        }
-        scope.launch(Dispatchers.IO) {
-            try {
-                val apiKey = getEffectiveApiKey()
-                if (apiKey.isBlank()) {
-                    debugSttError = "Gemini API Key missing/blank"
-                    serverInputTranscript = null
-                    android.util.Log.e("RAFEL-DEBUG", "[DEBUG_STT_ERROR] error=$debugSttError")
-                    return@launch
-                }
-                val wavBytes = addWavHeader(pcmBytes, 16000, 1)
-                val base64Wav = Base64.encodeToString(wavBytes, Base64.NO_WRAP)
-                val reqJson = buildJsonObject {
-                    putJsonArray("contents") {
-                        addJsonObject {
-                            putJsonArray("parts") {
-                                addJsonObject {
-                                    put("text", "Transcribe this audio verbatim in the exact original language spoken (Hindi/English/Hinglish). Output ONLY the transcript, no other text.")
-                                }
-                                addJsonObject {
-                                    putJsonObject("inlineData") {
-                                        put("mimeType", "audio/wav")
-                                        put("data", base64Wav)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                val sttDecision = aiModelManager.selectModelForTask(
-                    taskType = com.example.ai.router.ModelTaskType.AUDIO_TRANSCRIPTION,
-                    hasApiKey = true
-                )
-                val sttModelName = sttDecision.selectedModel?.restModelName ?: "gemini-2.5-flash"
-                val mediaType = "application/json; charset=utf-8".toMediaType()
-                val requestBody = reqJson.toString().toRequestBody(mediaType)
-                val request = Request.Builder()
-                    .url("https://generativelanguage.googleapis.com/v1beta/models/$sttModelName:generateContent")
-                    .header("x-goog-api-key", apiKey)
-                    .post(requestBody)
-                    .build()
-
-                val sttStartMs = System.currentTimeMillis()
-                client.newCall(request).execute().use { response ->
-                    val sttElapsedMs = (System.currentTimeMillis() - sttStartMs).coerceAtLeast(1L)
-                    if (response.isSuccessful) {
-                        aiModelManager.recordTurnCompleted(sttModelName, sttElapsedMs, sttElapsedMs)
-                        val bodyString = response.body?.string() ?: ""
-                        val root = json.parseToJsonElement(bodyString).jsonObject
-                        val candidates = root["candidates"]?.jsonArray
-                        val firstCandidate = candidates?.getOrNull(0)?.jsonObject
-                        val parts = firstCandidate?.get("content")?.jsonObject?.get("parts")?.jsonArray
-                        val transcript = parts?.getOrNull(0)?.jsonObject?.get("text")?.jsonPrimitive?.content?.trim()
-                        if (!transcript.isNullOrBlank()) {
-                            serverInputTranscript = transcript
-                            debugSttError = null
-                            if (BuildConfig.DEBUG) {
-                                android.util.Log.i("RAFEL-DEBUG", "[DEBUG_STT]\ntranscript=$transcript")
-                            }
-                        } else {
-                            val candidateError = firstCandidate?.toString() ?: "Empty candidate content"
-                            debugSttError = "No text candidate returned: $candidateError"
-                            serverInputTranscript = null
-                            android.util.Log.e("RAFEL-DEBUG", "[DEBUG_STT_ERROR] error=$debugSttError")
-                        }
-                    } else {
-                        val errBody = response.body?.string() ?: ""
-                        aiModelManager.onModelFailureAndSelectFallback(
-                            taskType = com.example.ai.router.ModelTaskType.AUDIO_TRANSCRIPTION,
-                            failedModelId = sttModelName,
-                            reason = "HTTP ${response.code}",
-                            httpOrWsCode = response.code,
-                            elapsedBeforeFailureMs = sttElapsedMs
-                        )
-                        debugSttError = "HTTP ${response.code}: $errBody"
-                        serverInputTranscript = null
-                        android.util.Log.e("RAFEL-DEBUG", "[DEBUG_STT_ERROR] error=$debugSttError")
-                    }
-                }
-            } catch (e: Exception) {
-                debugSttError = "${e.javaClass.simpleName}: ${e.message}"
-                serverInputTranscript = null
-                android.util.Log.e("RAFEL-DEBUG", "[DEBUG_STT_ERROR] error=$debugSttError")
-            }
-        }
-    }
 
     fun onTurnAudioStart(): String = synchronized(turnSyncLock) {
         val newTurnId = "turn_live_${System.currentTimeMillis()}_${turnSeqCounter.incrementAndGet()}"
         activeTurnStartTime = System.currentTimeMillis()
         activeTurnAudioBytes = 0L
-        currentTurnDigest.reset()
         currentTurnChunkCount = 0
-        sentChunkHashes.clear()
-        serverInputTranscript = null
         liveInputTranscript = null
-        debugSttError = null
         lastToolName = null
         lastToolArgs = null
         lastToolResult = null
         currentTurnAssistantText.clear()
         currentTurnOutputTranscript.clear()
-        synchronized(currentTurnPcmBuffer) {
-            currentTurnPcmBuffer.reset()
-        }
         val turn = ActiveUserTurn(
             turnId = newTurnId,
             startTimeMs = activeTurnStartTime
@@ -1644,9 +1418,6 @@ PHONE TOOLS (SILENT & NATURAL):
         val turn = currentTurn
         if (turn != null) {
             turn.transcript = transcript
-            if (BuildConfig.DEBUG) {
-                RafelLogger.logUserTranscript(transcript)
-            }
             addMessage("You: $transcript")
             com.example.conversation.RafelConversationManager.getInstance(context).addUserVoiceMessage(transcript)
         }
@@ -1670,7 +1441,8 @@ PHONE TOOLS (SILENT & NATURAL):
                 userTurnId = turn.turnId,
                 transcript = turn.transcript,
                 toolCallId = toolCallId,
-                consumedFlag = turn.consumed
+                consumedFlag = turn.consumed,
+                executedToolCallIds = turn.executedToolCallIds
             )
         }
     }
@@ -1690,14 +1462,14 @@ PHONE TOOLS (SILENT & NATURAL):
         updateState(RafelVoiceState.WAITING_FOR_AI)
         scope.launch {
             if (BuildConfig.DEBUG) {
-                RafelLogger.logGeminiResponse("Evaluating tool execution request: $name with turn=${turnSnapshot.userTurnId}, transcript: '${turnSnapshot.transcript}'")
+                RafelLogger.logDiagnostic("Evaluating tool execution request: $name with turn=${turnSnapshot.userTurnId}, transcript: '${turnSnapshot.transcript}'")
             }
             val resultStr = toolEngine.execute(name, args, turnSnapshot)
             lastToolResult = resultStr
             if (BuildConfig.DEBUG) {
                 android.util.Log.i("RAFEL-DIAGNOSTIC", "TOOL_RESULT_SENT: id=$id, name=$name, result=$resultStr")
 
-                val effectiveTranscript = turnSnapshot.transcript ?: serverInputTranscript ?: "VOICE_INPUT"
+                val effectiveTranscript = turnSnapshot.transcript ?: liveInputTranscript ?: "VOICE_INPUT"
                 android.util.Log.i("RAFEL-ROUTER", "=== REQUEST ROUTER DIAGNOSTIC ===")
                 android.util.Log.i("RAFEL-ROUTER", "[REQUEST]\ntranscript=$effectiveTranscript\nintent=$name\nrouterDecision=TOOL_EXECUTION\ntoolSelected=$name\ntoolArguments=$args\nconversationContextUsed=true")
                 android.util.Log.i("RAFEL-ROUTER", "[RESPONSE]\nmodelText=${currentTurnAssistantText.toString().trim()}\ntoolResult=$resultStr\nfinalResponse=$resultStr")
@@ -1786,11 +1558,6 @@ PHONE TOOLS (SILENT & NATURAL):
             byteArray[i * 2 + 1] = (sample.toInt() shr 8).toByte()
         }
         activeTurnAudioBytes += byteArray.size
-
-        synchronized(currentTurnPcmBuffer) {
-            currentTurnPcmBuffer.write(byteArray)
-        }
-
         currentTurnChunkCount++
 
         val base64Data = Base64.encodeToString(byteArray, Base64.NO_WRAP)
@@ -1845,14 +1612,6 @@ PHONE TOOLS (SILENT & NATURAL):
 
         RafelLiveDiagnostics.turnCompleteSent.value = true
         RafelLiveDiagnostics.log("TURN_COMPLETE_SENT")
-        RafelLogger.logRafelLive("TURN_COMPLETE_SENT", "duration=${duration}ms audioBytes=$activeTurnAudioBytes")
-        RafelLogger.logUserTurn(
-            startTime = startTime,
-            endTime = endTime,
-            duration = duration,
-            audioBytes = activeTurnAudioBytes,
-            turnComplete = true
-        )
 
         val bytesSent = activeTurnAudioBytes
         val turnId = currentTurn?.turnId ?: "turn_${System.currentTimeMillis()}"
@@ -1862,7 +1621,7 @@ PHONE TOOLS (SILENT & NATURAL):
         lastTurnPcmBytes = bytesSent
 
         // Immediately signal audioStreamEnd so Gemini Live flushes its audio buffer
-        // and starts streaming Aoede's response right away instead of waiting for a silence timeout.
+        // and starts streaming response right away instead of waiting for a silence timeout.
         ws.send("{\"realtimeInput\":{\"audioStreamEnd\":true}}")
 
         // Reset turn state and record turn send timestamp for TTFR & TTFA measurement
@@ -1873,9 +1632,6 @@ PHONE TOOLS (SILENT & NATURAL):
         activeTurnAudioBytes = 0L
         onTurnAudioEnd()
 
-        RafelLogger.trackTurnCompleteSent()
-        RafelLogger.trace3UserTurnSent()
-        RafelLogger.logLive("user audio sent + audioStreamEnd flushed, awaiting model turn")
         RafelLogger.logDiagnostic("[LIVE] audioStreamEnd sent, awaiting model turn")
         android.util.Log.i("RAFEL-DIAGNOSTIC", "MIC_AUDIO_SENT: bytes=$bytesSent, duration=${duration}ms, chunks=$currentTurnChunkCount, turnId=$turnId")
         android.util.Log.i("RAFEL-TURN", "[TURN] USER_TURN_AUDIO_STREAMED")
@@ -2030,6 +1786,9 @@ PHONE TOOLS (SILENT & NATURAL):
         } catch (e: Exception) {}
         webSocket = null
         isSetupComplete = false
+        useMinimalSetupFallback = false
+        useV1BetaFallback = false
+        activeSessionUsesV1Alpha = false
         RafelLiveDiagnostics.webSocketState.value = "DISCONNECTED"
         RafelLiveDiagnostics.setupComplete.value = false
         updateState(RafelVoiceState.IDLE)

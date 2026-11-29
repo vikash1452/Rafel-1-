@@ -36,7 +36,7 @@ class AiBackendManager(
             taskType = ModelTaskType.LIVE_AUDIO,
             hasApiKey = hasKey
         )
-        RafelLogger.logLive("AI Backend: ${AiBackend.GEMINI_LIVE} (Active Model: ${modelManager.activeLiveModelId.value})")
+        RafelLogger.logDiagnostic("AI Backend: ${AiBackend.GEMINI_LIVE} (Active Model: ${modelManager.activeLiveModelId.value})")
     }
 
     fun setGeminiConnected(connected: Boolean) {

@@ -1,8 +1,8 @@
 package com.example.tools
 
-import com.example.voice.RafelLogger
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.util.Locale
 
 data class ToolDecisionResult(
     val userTurnId: String,
@@ -22,10 +22,10 @@ data class ToolDecisionResult(
  *
  * Enforces:
  * 1. Default rule: NORMAL CONVERSATION. Tools are exceptional.
- * 2. An authoritative, non-null, non-blank, non-stale user transcript for the current userTurnId
- *    is MANDATORY to execute any tool.
- * 3. Never allow a tool if transcript is null, blank, belongs to an old turn, or was already consumed.
- * 4. Strict 1:1 matching between requested tool and validated intent.
+ * 2. Authoritative user transcript verification for tool calls (excluding live audio direct turns).
+ * 3. Rejects pre-consumed turns and duplicate toolCallId replays while supporting multiple distinct
+ *    explicit tool calls within a single compound user turn.
+ * 4. Strict 1:1 matching between requested tool and validated intent (English, Hinglish, Devanagari).
  * 5. Default for unknown tools is DENY.
  */
 object ToolSafetyGate {
@@ -78,13 +78,10 @@ object ToolSafetyGate {
         val toolCallId = turnContext?.toolCallId ?: ""
 
         // 1. Mandatory Transcript Verification
-        // If turnContext is null (direct invocation) or a live audio session turn where Gemini Live recognized speech directly,
-        // allow non-destructive and calling/messaging tools with valid arguments.
-        // If a non-live turnContext explicitly has a null or blank transcript, reject it per safety rules.
         if (rawTranscript.isNullOrBlank()) {
             val isDirectOrLiveAudioTurn = turnContext == null ||
-                    turnContext.userTurnId == "turn_none" ||
-                    turnContext.userTurnId.startsWith("turn_live_")
+                turnContext.userTurnId == "turn_none" ||
+                turnContext.userTurnId.startsWith("turn_live_")
             val nonDestructiveTools = listOf(
                 "openApp", "openSettings", "searchYouTube", "openCamera", "openGallery", "showPhotos",
                 "getCurrentLocation", "whereAmI", "adjustVolume", "setVolumePercent", "getSimCardInfo",
@@ -96,6 +93,35 @@ object ToolSafetyGate {
             )
             val callingTools = listOf("searchAndCallContact", "sendSms", "sendWhatsAppMessage", "composeMessage", "sendGmail")
             if (isDirectOrLiveAudioTurn && (toolName in nonDestructiveTools || toolName in callingTools)) {
+                if (turnContext != null && turnContext.isConsumed) {
+                    return ToolDecisionResult(
+                        userTurnId = userTurnId,
+                        transcript = null,
+                        toolCallId = toolCallId,
+                        userIntent = "ALREADY_CONSUMED",
+                        requestedTool = toolName,
+                        explicitAction = false,
+                        target = null,
+                        confidence = 0f,
+                        allowed = false,
+                        reason = "Tool request rejected because the current user command could not be verified."
+                    )
+                }
+                if (turnContext != null && turnContext.hasExecutedToolCall(toolCallId)) {
+                    return ToolDecisionResult(
+                        userTurnId = userTurnId,
+                        transcript = null,
+                        toolCallId = toolCallId,
+                        userIntent = "DUPLICATE_TOOL_CALL",
+                        requestedTool = toolName,
+                        explicitAction = false,
+                        target = null,
+                        confidence = 0f,
+                        allowed = false,
+                        reason = "Tool request rejected because toolCallId '$toolCallId' was already executed."
+                    )
+                }
+
                 val targetArg = args["contactName"]?.jsonPrimitive?.content
                     ?: args["recipient"]?.jsonPrimitive?.content
                     ?: args["name"]?.jsonPrimitive?.content
@@ -106,7 +132,8 @@ object ToolSafetyGate {
                     ?: args["destination"]?.jsonPrimitive?.content
                     ?: "model_target"
 
-                val decision = ToolDecisionResult(
+                turnContext?.recordToolCallExecuted(toolCallId)
+                return ToolDecisionResult(
                     userTurnId = userTurnId,
                     transcript = "AUDIO_RECOGNIZED_BY_MODEL",
                     toolCallId = toolCallId,
@@ -118,20 +145,9 @@ object ToolSafetyGate {
                     allowed = true,
                     reason = "Tool authorized directly from Gemini Live audio recognition."
                 )
-                logDecision(decision)
-                return decision
             }
 
-            RafelLogger.logToolContext(
-                userTurnId = userTurnId,
-                transcript = null,
-                toolCallId = toolCallId,
-                requestedTool = toolName,
-                intent = "UNKNOWN",
-                target = null,
-                validated = false
-            )
-            val decision = ToolDecisionResult(
+            return ToolDecisionResult(
                 userTurnId = userTurnId,
                 transcript = null,
                 toolCallId = toolCallId,
@@ -143,22 +159,11 @@ object ToolSafetyGate {
                 allowed = false,
                 reason = "Tool request rejected because the current user command could not be verified."
             )
-            logDecision(decision)
-            return decision
         }
 
-        // 2. Stale / Already-Consumed Turn Protection (Requirements 3 & 8)
+        // 2. Stale / Already-Consumed Turn & Duplicate ToolCallId Protection
         if (turnContext.isConsumed) {
-            RafelLogger.logToolContext(
-                userTurnId = userTurnId,
-                transcript = rawTranscript,
-                toolCallId = toolCallId,
-                requestedTool = toolName,
-                intent = "ALREADY_CONSUMED",
-                target = null,
-                validated = false
-            )
-            val decision = ToolDecisionResult(
+            return ToolDecisionResult(
                 userTurnId = userTurnId,
                 transcript = rawTranscript,
                 toolCallId = toolCallId,
@@ -170,12 +175,51 @@ object ToolSafetyGate {
                 allowed = false,
                 reason = "Tool request rejected because the current user command could not be verified."
             )
-            logDecision(decision)
-            return decision
         }
 
-        // 3. Centralized Intent Classification from current turn's transcript
+        if (turnContext.hasExecutedToolCall(toolCallId)) {
+            return ToolDecisionResult(
+                userTurnId = userTurnId,
+                transcript = rawTranscript,
+                toolCallId = toolCallId,
+                userIntent = "DUPLICATE_TOOL_CALL",
+                requestedTool = toolName,
+                explicitAction = false,
+                target = null,
+                confidence = 0f,
+                allowed = false,
+                reason = "Tool request rejected because toolCallId '$toolCallId' was already executed in this turn."
+            )
+        }
+
+        // 3. Centralized Intent Classification (whole transcript + compound clauses)
         val semanticResult = AssistantIntentRouter.classifyIntent(rawTranscript)
+        val lowerTranscript = rawTranscript.lowercase(Locale.ROOT)
+        val clauseResults: List<SemanticIntentResult> =
+            if (semanticResult.intent == AssistantIntent.GREETING) {
+                emptyList()
+            } else {
+                rawTranscript.split(Regex("(?i)\\s+(?:aur|and|then|phir|fir|और|फिर)\\s+|\\s*,\\s*"))
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .let { clauses ->
+                        if (clauses.size > 1) {
+                            clauses.map { AssistantIntentRouter.classifyIntent(it) }
+                                .filter { it.explicitAction }
+                        } else {
+                            emptyList()
+                        }
+                    }
+            }
+
+        val allActionIntents = buildList {
+            add(semanticResult)
+            addAll(clauseResults)
+        }
+
+        fun matchingIntent(intent: AssistantIntent): SemanticIntentResult? {
+            return allActionIntents.firstOrNull { it.intent == intent }
+        }
 
         val contactTarget = args["contactName"]?.jsonPrimitive?.content
             ?: args["recipientEmail"]?.jsonPrimitive?.content
@@ -189,20 +233,23 @@ object ToolSafetyGate {
         val queryTarget = args["query"]?.jsonPrimitive?.content
             ?: semanticResult.target
 
-        // 4. Strict Intent to Tool Matching (Requirements 4, 5, 6)
-        // Default: UNKNOWN TOOL = DENY (allowed = false)
+        // 4. Strict Intent to Tool Matching (Default: UNKNOWN TOOL = DENY)
         val decision: ToolDecisionResult = when (toolName) {
             "searchAndCallContact" -> {
-                val isCallIntent = semanticResult.intent == AssistantIntent.CALL_CONTACT
-                val effectiveTarget = contactTarget ?: semanticResult.target
+                val matched = matchingIntent(AssistantIntent.CALL_CONTACT)
+                val isCallIntent = matched != null
+                val intentTarget = matched?.target ?: semanticResult.target
+                val effectiveTarget = args["contactName"]?.jsonPrimitive?.content
+                    ?: args["target"]?.jsonPrimitive?.content
+                    ?: intentTarget
                 val isValidTarget = !effectiveTarget.isNullOrBlank() &&
-                        !effectiveTarget.equals("rafel", ignoreCase = true) &&
-                        !effectiveTarget.equals("me", ignoreCase = true)
+                    !effectiveTarget.equals("rafel", ignoreCase = true) &&
+                    !effectiveTarget.equals("राफेल", ignoreCase = true) &&
+                    !effectiveTarget.equals("me", ignoreCase = true)
 
-                // Verify contact target matches user utterance intent target
-                val targetsMatch = semanticResult.target == null || effectiveTarget == null ||
-                        effectiveTarget.contains(semanticResult.target!!, ignoreCase = true) ||
-                        semanticResult.target.contains(effectiveTarget, ignoreCase = true)
+                val targetsMatch = intentTarget == null || effectiveTarget == null ||
+                    effectiveTarget.contains(intentTarget, ignoreCase = true) ||
+                    intentTarget.contains(effectiveTarget, ignoreCase = true)
 
                 val isAllowed = isCallIntent && isValidTarget && targetsMatch
                 ToolDecisionResult(
@@ -213,16 +260,20 @@ object ToolSafetyGate {
                     requestedTool = toolName,
                     explicitAction = isAllowed,
                     target = if (isValidTarget) effectiveTarget else null,
-                    confidence = if (isAllowed) semanticResult.confidence else 0.30f,
+                    confidence = if (isAllowed) (matched?.confidence ?: semanticResult.confidence) else 0.30f,
                     allowed = isAllowed,
                     reason = if (isAllowed) "Explicit call action verb and valid contact target verified."
-                    else "Denied: Requires explicit call action verb (e.g., 'call', 'dial', 'phone') matching contact '$effectiveTarget'."
+                    else "Denied: Requires explicit call action verb (e.g., 'call', 'dial', 'phone', 'कॉल') matching contact '$effectiveTarget'."
                 )
             }
 
             "sendWhatsAppMessage" -> {
-                val isWhatsAppIntent = semanticResult.intent == AssistantIntent.SEND_WHATSAPP
-                val effectiveTarget = contactTarget ?: semanticResult.target
+                val matched = matchingIntent(AssistantIntent.SEND_WHATSAPP)
+                val isWhatsAppIntent = matched != null
+                val effectiveTarget = args["contactName"]?.jsonPrimitive?.content
+                    ?: args["target"]?.jsonPrimitive?.content
+                    ?: matched?.target
+                    ?: semanticResult.target
                 val isAllowed = isWhatsAppIntent && !effectiveTarget.isNullOrBlank()
 
                 ToolDecisionResult(
@@ -233,7 +284,7 @@ object ToolSafetyGate {
                     requestedTool = toolName,
                     explicitAction = isAllowed,
                     target = effectiveTarget,
-                    confidence = if (isAllowed) semanticResult.confidence else 0.35f,
+                    confidence = if (isAllowed) (matched?.confidence ?: semanticResult.confidence) else 0.35f,
                     allowed = isAllowed,
                     reason = if (isAllowed) "Explicit WhatsApp messaging intent verified for '$effectiveTarget'."
                     else "Denied: Requires explicit request to send a WhatsApp message."
@@ -241,8 +292,12 @@ object ToolSafetyGate {
             }
 
             "sendSms" -> {
-                val isSmsIntent = semanticResult.intent == AssistantIntent.SEND_SMS
-                val effectiveTarget = contactTarget ?: semanticResult.target
+                val matched = matchingIntent(AssistantIntent.SEND_SMS)
+                val isSmsIntent = matched != null
+                val effectiveTarget = args["contactName"]?.jsonPrimitive?.content
+                    ?: args["target"]?.jsonPrimitive?.content
+                    ?: matched?.target
+                    ?: semanticResult.target
                 val isAllowed = isSmsIntent && !effectiveTarget.isNullOrBlank()
 
                 ToolDecisionResult(
@@ -253,7 +308,7 @@ object ToolSafetyGate {
                     requestedTool = toolName,
                     explicitAction = isAllowed,
                     target = effectiveTarget,
-                    confidence = if (isAllowed) semanticResult.confidence else 0.35f,
+                    confidence = if (isAllowed) (matched?.confidence ?: semanticResult.confidence) else 0.35f,
                     allowed = isAllowed,
                     reason = if (isAllowed) "Explicit SMS messaging intent verified for '$effectiveTarget'."
                     else "Denied: Requires explicit request to send an SMS message."
@@ -261,10 +316,14 @@ object ToolSafetyGate {
             }
 
             "readRecentMessages" -> {
-                val isReadIntent = semanticResult.intent == AssistantIntent.READ_MESSAGES ||
-                        rawTranscript.contains("padho", ignoreCase = true) ||
-                        rawTranscript.contains("messages", ignoreCase = true) ||
-                        rawTranscript.contains("notification", ignoreCase = true)
+                val isReadIntent = matchingIntent(AssistantIntent.READ_MESSAGES) != null ||
+                    lowerTranscript.contains("padho") ||
+                    lowerTranscript.contains("पढ़ो") ||
+                    lowerTranscript.contains("messages") ||
+                    lowerTranscript.contains("मैसेज") ||
+                    lowerTranscript.contains("संदेश") ||
+                    lowerTranscript.contains("notification") ||
+                    lowerTranscript.contains("नोटिफिकेशन")
                 val platformArg = args["platform"]?.jsonPrimitive?.content ?: semanticResult.target
 
                 ToolDecisionResult(
@@ -283,11 +342,15 @@ object ToolSafetyGate {
             }
 
             "composeMessage" -> {
-                val isComposeIntent = semanticResult.intent == AssistantIntent.COMPOSE_MESSAGE ||
-                        semanticResult.intent == AssistantIntent.SEND_WHATSAPP ||
-                        semanticResult.intent == AssistantIntent.SEND_SMS
-                val effectiveTarget = contactTarget ?: semanticResult.target
-                val isAllowed = isComposeIntent && !effectiveTarget.isNullOrBlank()
+                val matched = matchingIntent(AssistantIntent.COMPOSE_MESSAGE)
+                    ?: matchingIntent(AssistantIntent.SEND_WHATSAPP)
+                    ?: matchingIntent(AssistantIntent.SEND_SMS)
+                val effectiveTarget = args["recipient"]?.jsonPrimitive?.content
+                    ?: args["contactName"]?.jsonPrimitive?.content
+                    ?: args["target"]?.jsonPrimitive?.content
+                    ?: matched?.target
+                    ?: semanticResult.target
+                val isAllowed = matched != null && !effectiveTarget.isNullOrBlank()
 
                 ToolDecisionResult(
                     userTurnId = userTurnId,
@@ -297,7 +360,7 @@ object ToolSafetyGate {
                     requestedTool = toolName,
                     explicitAction = isAllowed,
                     target = effectiveTarget,
-                    confidence = if (isAllowed) semanticResult.confidence else 0.35f,
+                    confidence = if (isAllowed) (matched?.confidence ?: semanticResult.confidence) else 0.35f,
                     allowed = isAllowed,
                     reason = if (isAllowed) "Explicit message compose intent verified for '$effectiveTarget'."
                     else "Denied: Requires explicit message drafting request."
@@ -305,9 +368,11 @@ object ToolSafetyGate {
             }
 
             "explainMessage" -> {
-                val isExplainIntent = semanticResult.intent == AssistantIntent.EXPLAIN_MESSAGE ||
-                        rawTranscript.contains("matlab", ignoreCase = true) ||
-                        rawTranscript.contains("explain", ignoreCase = true)
+                val isExplainIntent = matchingIntent(AssistantIntent.EXPLAIN_MESSAGE) != null ||
+                    lowerTranscript.contains("matlab") ||
+                    lowerTranscript.contains("explain") ||
+                    lowerTranscript.contains("मतलब") ||
+                    lowerTranscript.contains("समझाओ")
 
                 ToolDecisionResult(
                     userTurnId = userTurnId,
@@ -325,8 +390,11 @@ object ToolSafetyGate {
             }
 
             "clearMessageCache" -> {
-                val isClearIntent = rawTranscript.contains("clear", ignoreCase = true) ||
-                        semanticResult.intent == AssistantIntent.CLEAR_MESSAGE_CACHE
+                val isClearIntent = lowerTranscript.contains("clear") ||
+                    lowerTranscript.contains("क्लियर") ||
+                    lowerTranscript.contains("साफ") ||
+                    lowerTranscript.contains("साफ़") ||
+                    semanticResult.intent == AssistantIntent.CLEAR_MESSAGE_CACHE
                 ToolDecisionResult(
                     userTurnId = userTurnId,
                     transcript = rawTranscript,
@@ -342,8 +410,9 @@ object ToolSafetyGate {
             }
 
             "sendGmail" -> {
-                val isEmailIntent = semanticResult.intent == AssistantIntent.SEND_EMAIL
-                val isAllowed = isEmailIntent
+                val matched = matchingIntent(AssistantIntent.SEND_EMAIL)
+                val isAllowed = matched != null
+                val emailTarget = args["recipientEmail"]?.jsonPrimitive?.content ?: matched?.target ?: contactTarget
 
                 ToolDecisionResult(
                     userTurnId = userTurnId,
@@ -352,8 +421,8 @@ object ToolSafetyGate {
                     userIntent = if (isAllowed) "SEND_EMAIL" else semanticResult.intent.name,
                     requestedTool = toolName,
                     explicitAction = isAllowed,
-                    target = contactTarget,
-                    confidence = if (isAllowed) semanticResult.confidence else 0.30f,
+                    target = emailTarget,
+                    confidence = if (isAllowed) matched!!.confidence else 0.30f,
                     allowed = isAllowed,
                     reason = if (isAllowed) "Explicit email intent verified."
                     else "Denied: Requires explicit email dispatch request."
@@ -361,13 +430,21 @@ object ToolSafetyGate {
             }
 
             "openApp" -> {
-                val isOpenAppIntent = semanticResult.intent == AssistantIntent.OPEN_APP ||
-                        rawTranscript.contains("kholo", ignoreCase = true) ||
-                        rawTranscript.contains("open", ignoreCase = true) ||
-                        rawTranscript.contains("launch", ignoreCase = true) ||
-                        rawTranscript.contains("chalao", ignoreCase = true)
-                val effectiveApp = appTarget ?: semanticResult.target
-                val isAllowed = (isOpenAppIntent || appTarget != null) && !effectiveApp.isNullOrBlank()
+                val matchedOpen = matchingIntent(AssistantIntent.OPEN_APP)
+                val hasExplicitOpenVerb = lowerTranscript.contains("kholo") ||
+                    lowerTranscript.contains("open") ||
+                    lowerTranscript.contains("launch") ||
+                    lowerTranscript.contains("chalao") ||
+                    lowerTranscript.contains("खोलो") ||
+                    lowerTranscript.contains("खोल दो") ||
+                    lowerTranscript.contains("चलाओ") ||
+                    lowerTranscript.contains("लॉन्च")
+                val effectiveApp = args["packageName"]?.jsonPrimitive?.content
+                    ?: args["appName"]?.jsonPrimitive?.content
+                    ?: matchedOpen?.target
+                    ?: appTarget
+                val isAllowed = (matchedOpen != null || (hasExplicitOpenVerb && !effectiveApp.isNullOrBlank())) &&
+                    !effectiveApp.isNullOrBlank()
 
                 ToolDecisionResult(
                     userTurnId = userTurnId,
@@ -377,17 +454,21 @@ object ToolSafetyGate {
                     requestedTool = toolName,
                     explicitAction = isAllowed,
                     target = effectiveApp,
-                    confidence = if (isAllowed) semanticResult.confidence else 0.35f,
+                    confidence = if (isAllowed) (matchedOpen?.confidence ?: semanticResult.confidence) else 0.35f,
                     allowed = isAllowed,
                     reason = if (isAllowed) "Explicit app launch verb verified for '$effectiveApp'."
-                    else "Denied: Requires explicit open verb ('open', 'launch', 'kholo')."
+                    else "Denied: Requires explicit open verb ('open', 'launch', 'kholo', 'खोलो')."
                 )
             }
 
             "searchYouTube" -> {
-                val isSearchIntent = semanticResult.intent == AssistantIntent.SEARCH_YOUTUBE
-                val effectiveQuery = queryTarget ?: semanticResult.target
-                val isAllowed = isSearchIntent && !effectiveQuery.isNullOrBlank()
+                val matchedYt = matchingIntent(AssistantIntent.SEARCH_YOUTUBE)
+                val hasCompoundYtSearch = semanticResult.intent != AssistantIntent.GREETING &&
+                    (lowerTranscript.contains("youtube") || lowerTranscript.contains("yt") || lowerTranscript.contains("यूट्यूब")) &&
+                    (lowerTranscript.contains("search") || lowerTranscript.contains("सर्च") ||
+                        lowerTranscript.contains("dhoondho") || lowerTranscript.contains("ढूंढो"))
+                val effectiveQuery = args["query"]?.jsonPrimitive?.content ?: matchedYt?.target ?: queryTarget
+                val isAllowed = (matchedYt != null || hasCompoundYtSearch) && !effectiveQuery.isNullOrBlank()
 
                 ToolDecisionResult(
                     userTurnId = userTurnId,
@@ -397,7 +478,7 @@ object ToolSafetyGate {
                     requestedTool = toolName,
                     explicitAction = isAllowed,
                     target = effectiveQuery,
-                    confidence = if (isAllowed) semanticResult.confidence else 0.40f,
+                    confidence = if (isAllowed) (matchedYt?.confidence ?: 0.92f) else 0.40f,
                     allowed = isAllowed,
                     reason = if (isAllowed) "Explicit YouTube search intent verified for query '$effectiveQuery'."
                     else "Denied: Requires explicit request to search or play on YouTube."
@@ -436,12 +517,13 @@ object ToolSafetyGate {
                 )
             }
 
-            // Explicit device control tools
             "toggleTorch" -> {
-                val isTorch = semanticResult.intent == AssistantIntent.DEVICE_CONTROL &&
-                        (semanticResult.target?.contains("torch") == true ||
-                         rawTranscript.contains("torch", ignoreCase = true) ||
-                         rawTranscript.contains("flashlight", ignoreCase = true))
+                val matchedDev = matchingIntent(AssistantIntent.DEVICE_CONTROL)
+                val isTorch = (matchedDev?.target?.contains("torch") == true) ||
+                    lowerTranscript.contains("torch") ||
+                    lowerTranscript.contains("flashlight") ||
+                    lowerTranscript.contains("टॉर्च") ||
+                    lowerTranscript.contains("फ्लैशलाइट")
                 ToolDecisionResult(
                     userTurnId = userTurnId,
                     transcript = rawTranscript,
@@ -457,10 +539,13 @@ object ToolSafetyGate {
             }
 
             "adjustVolume", "setVolumePercent" -> {
-                val isVolume = semanticResult.intent == AssistantIntent.DEVICE_CONTROL &&
-                        (semanticResult.target?.contains("volume") == true ||
-                         rawTranscript.contains("volume", ignoreCase = true) ||
-                         rawTranscript.contains("awaz", ignoreCase = true))
+                val matchedDev = matchingIntent(AssistantIntent.DEVICE_CONTROL)
+                val isVolume = (matchedDev?.target?.contains("volume") == true) ||
+                    lowerTranscript.contains("volume") ||
+                    lowerTranscript.contains("awaz") ||
+                    lowerTranscript.contains("वॉल्यूम") ||
+                    lowerTranscript.contains("आवाज") ||
+                    lowerTranscript.contains("आवाज़")
                 ToolDecisionResult(
                     userTurnId = userTurnId,
                     transcript = rawTranscript,
@@ -476,10 +561,13 @@ object ToolSafetyGate {
             }
 
             "getCurrentLocation", "whereAmI" -> {
-                val isLoc = semanticResult.intent == AssistantIntent.DEVICE_CONTROL &&
-                        (semanticResult.target == "location" ||
-                         rawTranscript.contains("location", ignoreCase = true) ||
-                         rawTranscript.contains("where am i", ignoreCase = true))
+                val matchedDev = matchingIntent(AssistantIntent.DEVICE_CONTROL)
+                val isLoc = (matchedDev?.target == "location") ||
+                    lowerTranscript.contains("location") ||
+                    lowerTranscript.contains("where am i") ||
+                    lowerTranscript.contains("लोकेशन") ||
+                    lowerTranscript.contains("कहाँ") ||
+                    lowerTranscript.contains("कहां")
                 ToolDecisionResult(
                     userTurnId = userTurnId,
                     transcript = rawTranscript,
@@ -495,8 +583,10 @@ object ToolSafetyGate {
             }
 
             "openSettings" -> {
-                val isSettings = (semanticResult.intent == AssistantIntent.OPEN_APP && semanticResult.target?.contains("setting", ignoreCase = true) == true) ||
-                        (semanticResult.intent == AssistantIntent.DEVICE_CONTROL && rawTranscript.contains("setting", ignoreCase = true))
+                val matchedOpen = matchingIntent(AssistantIntent.OPEN_APP)
+                val isSettings = (matchedOpen?.target?.contains("setting", ignoreCase = true) == true) ||
+                    ((matchingIntent(AssistantIntent.DEVICE_CONTROL) != null || matchedOpen != null) &&
+                        (lowerTranscript.contains("setting") || lowerTranscript.contains("सेटिंग")))
                 ToolDecisionResult(
                     userTurnId = userTurnId,
                     transcript = rawTranscript,
@@ -512,8 +602,11 @@ object ToolSafetyGate {
             }
 
             "openCamera" -> {
-                val isCamera = (semanticResult.intent == AssistantIntent.OPEN_APP && semanticResult.target?.contains("camera", ignoreCase = true) == true) ||
-                        rawTranscript.contains("camera", ignoreCase = true) || rawTranscript.contains("kamera", ignoreCase = true)
+                val matchedOpen = matchingIntent(AssistantIntent.OPEN_APP)
+                val isCamera = (matchedOpen?.target?.contains("camera", ignoreCase = true) == true) ||
+                    lowerTranscript.contains("camera") ||
+                    lowerTranscript.contains("kamera") ||
+                    lowerTranscript.contains("कैमरा")
                 ToolDecisionResult(
                     userTurnId = userTurnId,
                     transcript = rawTranscript,
@@ -529,8 +622,14 @@ object ToolSafetyGate {
             }
 
             "openGallery", "showPhotos" -> {
-                val isGallery = (semanticResult.intent == AssistantIntent.OPEN_APP && (semanticResult.target?.contains("gallery", ignoreCase = true) == true || semanticResult.target?.contains("photo", ignoreCase = true) == true)) ||
-                        rawTranscript.contains("gallery", ignoreCase = true) || rawTranscript.contains("photos", ignoreCase = true)
+                val matchedOpen = matchingIntent(AssistantIntent.OPEN_APP)
+                val isGallery = (matchedOpen?.target?.contains("gallery", ignoreCase = true) == true ||
+                    matchedOpen?.target?.contains("photo", ignoreCase = true) == true) ||
+                    lowerTranscript.contains("gallery") ||
+                    lowerTranscript.contains("photos") ||
+                    lowerTranscript.contains("गैलरी") ||
+                    lowerTranscript.contains("फोटो") ||
+                    lowerTranscript.contains("फ़ोटो")
                 ToolDecisionResult(
                     userTurnId = userTurnId,
                     transcript = rawTranscript,
@@ -546,9 +645,10 @@ object ToolSafetyGate {
             }
 
             "describeScreen", "analyzeScreenContent" -> {
-                val isScreen = semanticResult.intent == AssistantIntent.DESCRIBE_SCREEN ||
-                        semanticResult.intent == AssistantIntent.SCREEN_SHARE ||
-                        rawTranscript.contains("screen", ignoreCase = true)
+                val isScreen = matchingIntent(AssistantIntent.DESCRIBE_SCREEN) != null ||
+                    matchingIntent(AssistantIntent.SCREEN_SHARE) != null ||
+                    lowerTranscript.contains("screen") ||
+                    lowerTranscript.contains("स्क्रीन")
                 ToolDecisionResult(
                     userTurnId = userTurnId,
                     transcript = rawTranscript,
@@ -564,8 +664,10 @@ object ToolSafetyGate {
             }
 
             "stopScreenShare" -> {
-                val isStopScreen = semanticResult.intent == AssistantIntent.STOP_SCREEN_SHARE ||
-                        (rawTranscript.contains("stop", ignoreCase = true) && rawTranscript.contains("screen", ignoreCase = true))
+                val isStopScreen = matchingIntent(AssistantIntent.STOP_SCREEN_SHARE) != null ||
+                    ((lowerTranscript.contains("stop") || lowerTranscript.contains("band") ||
+                        lowerTranscript.contains("रोको") || lowerTranscript.contains("बंद")) &&
+                        (lowerTranscript.contains("screen") || lowerTranscript.contains("स्क्रीन")))
                 ToolDecisionResult(
                     userTurnId = userTurnId,
                     transcript = rawTranscript,
@@ -581,7 +683,7 @@ object ToolSafetyGate {
             }
 
             "clickTextOnScreen", "performAccessibilityAction", "openNotificationPanel", "openQuickSettings" -> {
-                val isAction = semanticResult.intent == AssistantIntent.DEVICE_CONTROL
+                val isAction = matchingIntent(AssistantIntent.DEVICE_CONTROL) != null
                 ToolDecisionResult(
                     userTurnId = userTurnId,
                     transcript = rawTranscript,
@@ -597,9 +699,11 @@ object ToolSafetyGate {
             }
 
             "setBrightness" -> {
-                val isBrightness = semanticResult.intent == AssistantIntent.DEVICE_CONTROL ||
-                        rawTranscript.contains("brightness", ignoreCase = true) ||
-                        rawTranscript.contains("roshni", ignoreCase = true)
+                val isBrightness = matchingIntent(AssistantIntent.DEVICE_CONTROL)?.target == "brightness" ||
+                    lowerTranscript.contains("brightness") ||
+                    lowerTranscript.contains("roshni") ||
+                    lowerTranscript.contains("ब्राइटनेस") ||
+                    lowerTranscript.contains("रोशनी")
                 ToolDecisionResult(
                     userTurnId = userTurnId,
                     transcript = rawTranscript,
@@ -615,9 +719,10 @@ object ToolSafetyGate {
             }
 
             "getSimCardInfo" -> {
-                val isSimOrCall = semanticResult.intent == AssistantIntent.CALL_CONTACT ||
-                        semanticResult.intent == AssistantIntent.DEVICE_CONTROL ||
-                        rawTranscript.contains("sim", ignoreCase = true)
+                val isSimOrCall = matchingIntent(AssistantIntent.CALL_CONTACT) != null ||
+                    matchingIntent(AssistantIntent.DEVICE_CONTROL) != null ||
+                    lowerTranscript.contains("sim") ||
+                    lowerTranscript.contains("सिम")
                 ToolDecisionResult(
                     userTurnId = userTurnId,
                     transcript = rawTranscript,
@@ -635,13 +740,16 @@ object ToolSafetyGate {
             "openMaps", "navigate" -> {
                 val destArg = args["destination"]?.jsonPrimitive?.content ?: semanticResult.target
                 val isMaps = !destArg.isNullOrBlank() && (
-                        rawTranscript.contains("map", ignoreCase = true) ||
-                        rawTranscript.contains("navigate", ignoreCase = true) ||
-                        rawTranscript.contains("direction", ignoreCase = true) ||
-                        rawTranscript.contains("rasta", ignoreCase = true) ||
-                        semanticResult.intent == AssistantIntent.OPEN_APP ||
-                        semanticResult.intent == AssistantIntent.DEVICE_CONTROL
-                )
+                    lowerTranscript.contains("map") ||
+                        lowerTranscript.contains("navigate") ||
+                        lowerTranscript.contains("direction") ||
+                        lowerTranscript.contains("rasta") ||
+                        lowerTranscript.contains("मैप") ||
+                        lowerTranscript.contains("रास्ता") ||
+                        lowerTranscript.contains("नेविगेट") ||
+                        matchingIntent(AssistantIntent.OPEN_APP) != null ||
+                        matchingIntent(AssistantIntent.DEVICE_CONTROL) != null
+                    )
                 ToolDecisionResult(
                     userTurnId = userTurnId,
                     transcript = rawTranscript,
@@ -659,12 +767,15 @@ object ToolSafetyGate {
             "addCalendarEvent" -> {
                 val titleArg = args["title"]?.jsonPrimitive?.content ?: semanticResult.target
                 val isCalendar = !titleArg.isNullOrBlank() && (
-                        rawTranscript.contains("calendar", ignoreCase = true) ||
-                        rawTranscript.contains("schedule", ignoreCase = true) ||
-                        rawTranscript.contains("event", ignoreCase = true) ||
-                        rawTranscript.contains("reminder", ignoreCase = true) ||
-                        rawTranscript.contains("meeting", ignoreCase = true)
-                )
+                    lowerTranscript.contains("calendar") ||
+                        lowerTranscript.contains("schedule") ||
+                        lowerTranscript.contains("event") ||
+                        lowerTranscript.contains("reminder") ||
+                        lowerTranscript.contains("meeting") ||
+                        lowerTranscript.contains("कैलेंडर") ||
+                        lowerTranscript.contains("मीटिंग") ||
+                        lowerTranscript.contains("रिमाइंडर")
+                    )
                 ToolDecisionResult(
                     userTurnId = userTurnId,
                     transcript = rawTranscript,
@@ -682,13 +793,18 @@ object ToolSafetyGate {
             "playMedia" -> {
                 val qArg = args["query"]?.jsonPrimitive?.content ?: semanticResult.target
                 val isPlay = !qArg.isNullOrBlank() && (
-                        semanticResult.intent == AssistantIntent.SEARCH_YOUTUBE ||
-                        rawTranscript.contains("play", ignoreCase = true) ||
-                        rawTranscript.contains("bajaao", ignoreCase = true) ||
-                        rawTranscript.contains("chalao", ignoreCase = true) ||
-                        rawTranscript.contains("song", ignoreCase = true) ||
-                        rawTranscript.contains("gaana", ignoreCase = true)
-                )
+                    matchingIntent(AssistantIntent.SEARCH_YOUTUBE) != null ||
+                        lowerTranscript.contains("play") ||
+                        lowerTranscript.contains("bajaao") ||
+                        lowerTranscript.contains("chalao") ||
+                        lowerTranscript.contains("song") ||
+                        lowerTranscript.contains("gaana") ||
+                        lowerTranscript.contains("बजाओ") ||
+                        lowerTranscript.contains("चलाओ") ||
+                        lowerTranscript.contains("गाना") ||
+                        lowerTranscript.contains("गाने") ||
+                        lowerTranscript.contains("सॉन्ग")
+                    )
                 ToolDecisionResult(
                     userTurnId = userTurnId,
                     transcript = rawTranscript,
@@ -720,34 +836,12 @@ object ToolSafetyGate {
             }
         }
 
-        // If allowed, mark the turn context as consumed so subsequent tool calls in the same turn cannot execute
+        // Record executed toolCallId so duplicate replays are rejected while allowing
+        // multiple distinct explicit tools within the same user turn.
         if (decision.allowed) {
-            turnContext.markConsumed()
+            turnContext.recordToolCallExecuted(toolCallId)
         }
 
-        // Log decision context per Requirement 9
-        RafelLogger.logToolContext(
-            userTurnId = decision.userTurnId,
-            transcript = decision.transcript,
-            toolCallId = decision.toolCallId,
-            requestedTool = decision.requestedTool,
-            intent = decision.userIntent,
-            target = decision.target,
-            validated = decision.allowed
-        )
-        logDecision(decision)
-
         return decision
-    }
-
-    private fun logDecision(decision: ToolDecisionResult) {
-        RafelLogger.logToolDecision(
-            userIntent = decision.userIntent,
-            requestedTool = decision.requestedTool,
-            explicitAction = decision.explicitAction,
-            target = decision.target,
-            confidence = decision.confidence,
-            allowed = decision.allowed
-        )
     }
 }

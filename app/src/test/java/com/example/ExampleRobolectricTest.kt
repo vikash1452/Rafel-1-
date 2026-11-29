@@ -167,7 +167,7 @@ class ExampleRobolectricTest {
 
   @Test
   fun `verify Gemini Live voice model and feminine voice identity configuration`() {
-    assertEquals("models/gemini-3.8-live", VoiceConfig.GEMINI_LIVE_MODEL)
+    assertEquals("models/gemini-2.5-flash-native-audio-preview-12-2025", VoiceConfig.GEMINI_LIVE_MODEL)
     assertEquals("Sulafat", VoiceConfig.GEMINI_VOICE_NAME)
   }
 
@@ -240,5 +240,31 @@ class ExampleRobolectricTest {
     assertEquals(0f, ampRecorded, 0.001f)
     micManager.setMuted(false)
     assertFalse("Microphone must report unmuted", micManager.isMuted())
+  }
+
+  @Test
+  fun `vad triggers barge-in during waiting for ai state on sustained speech and ignores silence`() {
+    val bargeInDetected = AtomicBoolean(false)
+    var speechStarted = false
+    val vad = VoiceActivityDetector(
+      onSpeechStart = { speechStarted = true },
+      onSpeechChunk = { _, _ -> },
+      onSpeechEnd = { },
+      onBargeInDetected = { bargeInDetected.set(true) }
+    )
+
+    val silenceChunk = ShortArray(VoiceConfig.CHUNK_SIZE_SAMPLES) { 0 }
+    for (i in 0 until 5) {
+      vad.processFrame(silenceChunk, silenceChunk.size, isAiSpeaking = false, isWaitingForAi = true)
+    }
+    assertFalse("Digital silence during WAITING_FOR_AI must not trigger barge-in", bargeInDetected.get())
+    assertFalse("Digital silence during WAITING_FOR_AI must not start speech", speechStarted)
+
+    val loudChunk = ShortArray(VoiceConfig.CHUNK_SIZE_SAMPLES) { 3200 }
+    for (i in 0 until VoiceConfig.VAD_MIN_BARGE_IN_CHUNKS) {
+      vad.processFrame(loudChunk, loudChunk.size, isAiSpeaking = false, isWaitingForAi = true)
+    }
+    assertTrue("Sustained loud speech during WAITING_FOR_AI must trigger barge-in", bargeInDetected.get())
+    assertTrue("Speech start must fire after WAITING_FOR_AI barge-in", speechStarted)
   }
 }

@@ -61,4 +61,44 @@ class PhoneCallingSuiteTest {
         val result = engine.execute("searchAndCallContact", args, null as UserTurnContext?)
         assertTrue("Null transcript with valid args should be authorized and return DIALER_OPENED or ERROR", result.contains("DIALER_OPENED") || result.contains("ERROR"))
     }
+
+    @Test
+    fun test5_FindContacts_PreservesDevanagariUnicode() {
+        val provider = object : android.content.ContentProvider() {
+            override fun onCreate(): Boolean = true
+            override fun query(
+                uri: android.net.Uri,
+                projection: Array<out String>?,
+                selection: String?,
+                selectionArgs: Array<out String>?,
+                sortOrder: String?
+            ): android.database.Cursor {
+                val cursor = android.database.MatrixCursor(
+                    arrayOf(
+                        android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                        android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER
+                    )
+                )
+                cursor.addRow(arrayOf("राहुल शर्मा", "+919876543210"))
+                cursor.addRow(arrayOf("अमित वर्मा", "+919811112222"))
+                return cursor
+            }
+            override fun getType(uri: android.net.Uri): String? = null
+            override fun insert(uri: android.net.Uri, values: android.content.ContentValues?): android.net.Uri? = null
+            override fun delete(uri: android.net.Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+            override fun update(uri: android.net.Uri, values: android.content.ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
+        }
+        provider.attachInfo(context, android.content.pm.ProviderInfo().apply {
+            authority = android.provider.ContactsContract.AUTHORITY
+        })
+        org.robolectric.shadows.ShadowContentResolver.registerProviderInternal(
+            android.provider.ContactsContract.AUTHORITY,
+            provider
+        )
+
+        val matches = phoneControl.findContacts("राहुल")
+        assertEquals(1, matches.size)
+        assertEquals("राहुल शर्मा", matches.first().first)
+        assertEquals("+919876543210", matches.first().second)
+    }
 }

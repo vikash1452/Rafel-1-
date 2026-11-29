@@ -70,18 +70,19 @@ class UniversalAiModelRouterTest {
     @Test
     fun test1_discoverAllProjectModelsAndCapabilities() {
         val allModels = modelManager.registry.getAllModels()
-        assertEquals(6, allModels.size)
+        assertEquals(7, allModels.size)
 
         val liveModels = modelManager.registry.getLiveAudioModels()
         assertEquals(3, liveModels.size)
-        assertEquals("models/gemini-3.8-live", liveModels[0].modelId)
-        assertEquals("models/gemini-2.5-flash-native-audio-preview-12-2025", liveModels[1].modelId)
+        assertEquals("models/gemini-2.5-flash-native-audio-preview-12-2025", liveModels[0].modelId)
+        assertEquals("models/gemini-2.0-flash-live-001", liveModels[1].modelId)
         assertEquals("models/gemini-2.0-flash-exp", liveModels[2].modelId)
 
         val restModels = modelManager.registry.getRestTextModels()
-        assertEquals(2, restModels.size)
-        assertEquals("gemini-3.5-flash", restModels[0].modelId)
-        assertEquals("gemini-2.5-flash", restModels[1].modelId)
+        assertEquals(3, restModels.size)
+        assertEquals("gemini-2.5-flash", restModels[0].modelId)
+        assertEquals("gemini-2.5-flash-lite", restModels[1].modelId)
+        assertEquals("gemini-2.0-flash", restModels[2].modelId)
 
         val offlineModel = modelManager.registry.getModel(AIModelRegistry.MODEL_OFFLINE_LOCAL_LLM)
         assertNotNull(offlineModel)
@@ -110,7 +111,7 @@ class UniversalAiModelRouterTest {
         compatibleForLive.forEach { model ->
             assertEquals(ModelProviderType.GEMINI_LIVE_WS, model.providerType)
             assertTrue(model.capabilities.contains(ModelCapability.LIVE_AUDIO_BIDI))
-            assertNotEquals("gemini-3.5-flash", model.modelId)
+            assertNotEquals("gemini-2.5-flash-lite", model.modelId)
             assertNotEquals("gemini-2.5-flash", model.modelId)
             assertNotEquals("local/on-device-llm", model.modelId)
         }
@@ -131,14 +132,14 @@ class UniversalAiModelRouterTest {
     fun test3_automaticFastestModelSelectionUsingRollingLatency() {
         repeat(5) {
             modelManager.latencyTracker.recordSuccess(
-                modelId = "models/gemini-3.8-live",
+                modelId = "models/gemini-2.5-flash-native-audio-preview-12-2025",
                 totalResponseTimeMs = 950L,
                 ttfrMs = 680L,
                 ttfaMs = 720L,
                 connectTimeMs = 420L
             )
             modelManager.latencyTracker.recordSuccess(
-                modelId = "models/gemini-2.5-flash-native-audio-preview-12-2025",
+                modelId = "models/gemini-2.0-flash-live-001",
                 totalResponseTimeMs = 380L,
                 ttfrMs = 210L,
                 ttfaMs = 240L,
@@ -146,40 +147,40 @@ class UniversalAiModelRouterTest {
             )
         }
 
-        val score38 = modelManager.latencyTracker.getEffectiveScoreMs(
-            modelManager.registry.getModel("models/gemini-3.8-live")!!,
-            ModelTaskType.LIVE_AUDIO
-        )
         val score25 = modelManager.latencyTracker.getEffectiveScoreMs(
             modelManager.registry.getModel("models/gemini-2.5-flash-native-audio-preview-12-2025")!!,
             ModelTaskType.LIVE_AUDIO
         )
-        assertTrue(score25 < score38)
+        val score20 = modelManager.latencyTracker.getEffectiveScoreMs(
+            modelManager.registry.getModel("models/gemini-2.0-flash-live-001")!!,
+            ModelTaskType.LIVE_AUDIO
+        )
+        assertTrue(score20 < score25)
 
         val decision = modelManager.selectModelForTask(
             taskType = ModelTaskType.LIVE_AUDIO,
             hasApiKey = true,
-            currentActiveModelId = "models/gemini-3.8-live",
+            currentActiveModelId = "models/gemini-2.5-flash-native-audio-preview-12-2025",
             isTurnInProgress = false
         )
 
         assertNotNull(decision.selectedModel)
         assertEquals(
-            "models/gemini-2.5-flash-native-audio-preview-12-2025",
+            "models/gemini-2.0-flash-live-001",
             decision.selectedModel!!.modelId
         )
         assertEquals(
-            "models/gemini-2.5-flash-native-audio-preview-12-2025",
+            "models/gemini-2.0-flash-live-001",
             modelManager.activeLiveModelId.value
         )
         // Never mark a model active in Diagnostics merely because it was selected
         assertEquals("NONE", RafelLiveDiagnostics.activeModel.value)
         modelManager.recordConnectionEstablished(
-            "models/gemini-2.5-flash-native-audio-preview-12-2025",
+            "models/gemini-2.0-flash-live-001",
             180L
         )
         assertEquals(
-            "models/gemini-2.5-flash-native-audio-preview-12-2025",
+            "models/gemini-2.0-flash-live-001",
             RafelLiveDiagnostics.activeModel.value
         )
     }
@@ -188,13 +189,13 @@ class UniversalAiModelRouterTest {
     fun test4_activeTurnSafetyGuardPreventsMidConversationSwitch() {
         repeat(4) {
             modelManager.latencyTracker.recordSuccess(
-                modelId = "models/gemini-3.8-live",
+                modelId = "models/gemini-2.5-flash-native-audio-preview-12-2025",
                 totalResponseTimeMs = 920L,
                 ttfaMs = 750L,
                 connectTimeMs = 400L
             )
             modelManager.latencyTracker.recordSuccess(
-                modelId = "models/gemini-2.5-flash-native-audio-preview-12-2025",
+                modelId = "models/gemini-2.0-flash-live-001",
                 totalResponseTimeMs = 310L,
                 ttfaMs = 220L,
                 connectTimeMs = 160L
@@ -204,42 +205,45 @@ class UniversalAiModelRouterTest {
         val midTurnDecision = modelManager.selectModelForTask(
             taskType = ModelTaskType.LIVE_AUDIO,
             hasApiKey = true,
-            currentActiveModelId = "models/gemini-3.8-live",
+            currentActiveModelId = "models/gemini-2.5-flash-native-audio-preview-12-2025",
             isTurnInProgress = true
         )
-        assertEquals("models/gemini-3.8-live", midTurnDecision.selectedModel?.modelId)
+        assertEquals("models/gemini-2.5-flash-native-audio-preview-12-2025", midTurnDecision.selectedModel?.modelId)
         assertEquals(
-            "models/gemini-2.5-flash-native-audio-preview-12-2025",
+            "models/gemini-2.0-flash-live-001",
             modelManager.fallbackManager.getPendingSafeUpgrade()
         )
 
         val upgradedModel = modelManager.recordTurnCompleted(
-            modelId = "models/gemini-3.8-live",
+            modelId = "models/gemini-2.5-flash-native-audio-preview-12-2025",
             totalResponseTimeMs = 890L,
             ttfaMs = 710L
         )
-        assertEquals("models/gemini-2.5-flash-native-audio-preview-12-2025", upgradedModel)
+        assertEquals("models/gemini-2.0-flash-live-001", upgradedModel)
     }
 
     @Test
     fun test5_liveAudioCascadingFallbackChainAndCooldown() {
         val firstFallback = modelManager.onModelFailureAndSelectFallback(
             taskType = ModelTaskType.LIVE_AUDIO,
-            failedModelId = "models/gemini-3.8-live",
+            failedModelId = "models/gemini-2.5-flash-native-audio-preview-12-2025",
             reason = "WS Closed (1008: Model not supported)",
             httpOrWsCode = 1008,
             hasApiKey = true,
             elapsedBeforeFailureMs = 145L
         )
         assertNotNull(firstFallback)
-        assertEquals("models/gemini-2.5-flash-native-audio-preview-12-2025", firstFallback!!.modelId)
-        assertEquals(ModelHealthState.UNHEALTHY, modelManager.healthMonitor.getHealthState("models/gemini-3.8-live"))
-        assertEquals("models/gemini-2.5-flash-native-audio-preview-12-2025", modelManager.activeLiveModelId.value)
+        assertEquals("models/gemini-2.0-flash-live-001", firstFallback!!.modelId)
+        assertEquals(
+            ModelHealthState.UNHEALTHY,
+            modelManager.healthMonitor.getHealthState("models/gemini-2.5-flash-native-audio-preview-12-2025")
+        )
+        assertEquals("models/gemini-2.0-flash-live-001", modelManager.activeLiveModelId.value)
         assertEquals("NONE", RafelLiveDiagnostics.activeModel.value)
 
         val secondFallback = modelManager.onModelFailureAndSelectFallback(
             taskType = ModelTaskType.LIVE_AUDIO,
-            failedModelId = "models/gemini-2.5-flash-native-audio-preview-12-2025",
+            failedModelId = "models/gemini-2.0-flash-live-001",
             reason = "Connection timeout",
             httpOrWsCode = 408,
             hasApiKey = true,
@@ -270,7 +274,7 @@ class UniversalAiModelRouterTest {
                 req.body?.writeTo(buffer)
                 capturedBodies.add(buffer.readUtf8())
 
-                if (urlStr.contains("gemini-3.5-flash")) {
+                if (urlStr.contains("gemini-2.5-flash:") && !urlStr.contains("gemini-2.5-flash-lite")) {
                     Response.Builder()
                         .request(req)
                         .protocol(Protocol.HTTP_1_1)
@@ -312,16 +316,16 @@ class UniversalAiModelRouterTest {
         assertTrue(result.isSuccess)
         assertEquals("Main bilkul theek hoon Vikash!", result.getOrNull())
         assertEquals(2, capturedUrls.size)
-        assertTrue(capturedUrls[0].contains("gemini-3.5-flash"))
-        assertTrue(capturedUrls[1].contains("gemini-2.5-flash"))
+        assertTrue(capturedUrls[0].contains("gemini-2.5-flash:"))
+        assertTrue(capturedUrls[1].contains("gemini-2.5-flash-lite:"))
 
         // Verify conversation context ("Mera naam Vikash hai") was preserved in both requests across model switches
         assertTrue(capturedBodies[0].contains("Mera naam Vikash hai"))
         assertTrue(capturedBodies[1].contains("Mera naam Vikash hai"))
 
         // Verify active model in both AIModelManager and RafelLiveDiagnostics matches the model that actually generated the response
-        assertEquals("gemini-2.5-flash", modelManager.activeTextModelId.value)
-        assertEquals("gemini-2.5-flash", RafelLiveDiagnostics.activeModel.value)
+        assertEquals("gemini-2.5-flash-lite", modelManager.activeTextModelId.value)
+        assertEquals("gemini-2.5-flash-lite", RafelLiveDiagnostics.activeModel.value)
     }
 
     @Test
@@ -404,7 +408,7 @@ class UniversalAiModelRouterTest {
                 liveTimeoutMs = 5000L
             )
 
-            assertEquals(6, probeResults.size)
+            assertEquals(7, probeResults.size)
             probeResults.forEach { res ->
                 println(
                     "[ROUTER-VALIDATION][LOCAL-PROTOCOL-PROBE] model=${res.modelId} " +
@@ -416,28 +420,28 @@ class UniversalAiModelRouterTest {
                 )
             }
 
-            val r38 = probeResults.first { it.modelId == "models/gemini-3.8-live" }
-            assertFalse(r38.isReachable)
-            assertFalse(r38.setupCompleteVerified)
-            assertFalse(r38.generationVerified)
-
             val r25Live = probeResults.first { it.modelId == "models/gemini-2.5-flash-native-audio-preview-12-2025" }
-            assertTrue(r25Live.isReachable)
-            assertTrue(r25Live.setupCompleteVerified)
-            assertTrue(r25Live.generationVerified)
-            assertTrue(r25Live.connectTimeMs >= 1L)
-            assertTrue(r25Live.ttfrMs >= 1L)
-            assertTrue(r25Live.ttfaMs >= 1L)
-            assertEquals(4800L, r25Live.audioBytesReceived)
+            assertFalse(r25Live.isReachable)
+            assertFalse(r25Live.setupCompleteVerified)
+            assertFalse(r25Live.generationVerified)
 
-            val r35Rest = probeResults.first { it.modelId == "gemini-3.5-flash" }
-            assertFalse(r35Rest.isReachable)
-            assertEquals(404, r35Rest.statusCode)
+            val r20Live = probeResults.first { it.modelId == "models/gemini-2.0-flash-live-001" }
+            assertTrue(r20Live.isReachable)
+            assertTrue(r20Live.setupCompleteVerified)
+            assertTrue(r20Live.generationVerified)
+            assertTrue(r20Live.connectTimeMs >= 1L)
+            assertTrue(r20Live.ttfrMs >= 1L)
+            assertTrue(r20Live.ttfaMs >= 1L)
+            assertEquals(4800L, r20Live.audioBytesReceived)
 
             val r25Rest = probeResults.first { it.modelId == "gemini-2.5-flash" }
-            assertTrue(r25Rest.isReachable)
-            assertTrue(r25Rest.generationVerified)
-            assertEquals("READY", r25Rest.responsePreview)
+            assertFalse(r25Rest.isReachable)
+            assertEquals(404, r25Rest.statusCode)
+
+            val r25LiteRest = probeResults.first { it.modelId == "gemini-2.5-flash-lite" }
+            assertTrue(r25LiteRest.isReachable)
+            assertTrue(r25LiteRest.generationVerified)
+            assertEquals("READY", r25LiteRest.responsePreview)
         }
     }
 
@@ -481,22 +485,22 @@ class UniversalAiModelRouterTest {
 
             assertTrue("Expected LiveSessionManager to failover and reach setupComplete", setupReadyLatch.await(6, TimeUnit.SECONDS))
             assertEquals(
-                "models/gemini-2.5-flash-native-audio-preview-12-2025",
+                "models/gemini-2.0-flash-live-001",
                 liveManager.getActiveModel()
             )
             assertEquals(
-                "models/gemini-2.5-flash-native-audio-preview-12-2025",
+                "models/gemini-2.0-flash-live-001",
                 RafelLiveDiagnostics.activeModel.value
             )
             assertEquals(
-                "models/gemini-2.5-flash-native-audio-preview-12-2025",
+                "models/gemini-2.0-flash-live-001",
                 modelManager.activeLiveModelId.value
             )
 
             val setupFrames = server.receivedSetupPayloads
             assertTrue("Expected at least 2 setup frames (initial + fallback)", setupFrames.size >= 2)
-            assertTrue(setupFrames[0].contains("models/gemini-3.8-live"))
-            assertTrue(setupFrames[1].contains("models/gemini-2.5-flash-native-audio-preview-12-2025"))
+            assertTrue(setupFrames[0].contains("models/gemini-2.5-flash-native-audio-preview-12-2025"))
+            assertTrue(setupFrames[1].contains("models/gemini-2.0-flash-live-001"))
             assertTrue(
                 "Expected conversation context '7788' to be preserved in fallback model setup",
                 setupFrames[1].contains("7788")
@@ -507,7 +511,7 @@ class UniversalAiModelRouterTest {
 
             assertEquals(4800L, receivedAudioBytes.get())
             val stats = modelManager.latencyTracker.getStatsForModel(
-                modelManager.registry.getModel("models/gemini-2.5-flash-native-audio-preview-12-2025")!!
+                modelManager.registry.getModel("models/gemini-2.0-flash-live-001")!!
             )
             println(
                 "[ROUTER-VALIDATION][LIVE-SESSION-FAILOVER] activeModel=${liveManager.getActiveModel()} " +
@@ -558,7 +562,7 @@ class UniversalAiModelRouterTest {
                     "health=${res.healthState} detail=\"${res.detailMessage}\""
             )
         }
-        assertEquals(6, cloudResults.size)
+        assertEquals(7, cloudResults.size)
 
         val liveDecision = modelManager.selectModelForTask(
             taskType = ModelTaskType.LIVE_AUDIO,
@@ -644,9 +648,9 @@ class UniversalAiModelRouterTest {
 
         private fun handleHttpPost(requestLine: String, body: String, output: OutputStream) {
             Thread.sleep(25) // Simulate realistic network RTT
-            val is35Flash = requestLine.contains("gemini-3.5-flash")
-            val (status, respJson) = if (is35Flash) {
-                "404 Not Found" to """{"error":{"code":404,"message":"models/gemini-3.5-flash is not found for API version v1beta"}}"""
+            val is25Flash = requestLine.contains("gemini-2.5-flash:") && !requestLine.contains("gemini-2.5-flash-lite")
+            val (status, respJson) = if (is25Flash) {
+                "404 Not Found" to """{"error":{"code":404,"message":"models/gemini-2.5-flash is unavailable in test"}}"""
             } else {
                 "200 OK" to """{"candidates":[{"content":{"parts":[{"text":"READY"}]}}]}"""
             }
@@ -677,10 +681,10 @@ class UniversalAiModelRouterTest {
             val setupFrame = readWsFrame(input) ?: return
             receivedSetupPayloads.add(setupFrame)
 
-            // If model is models/gemini-3.8-live, reject with WebSocket close 1008 ("Model not found")
-            if (setupFrame.contains("models/gemini-3.8-live")) {
+            // If model is models/gemini-2.5-flash-native-audio-preview-12-2025, reject with WebSocket close 1008 to verify failover
+            if (setupFrame.contains("models/gemini-2.5-flash-native-audio-preview-12-2025")) {
                 Thread.sleep(20)
-                writeWsCloseFrame(output, 1008, "models/gemini-3.8-live is not found for API version v1beta")
+                writeWsCloseFrame(output, 1008, "models/gemini-2.5-flash-native-audio-preview-12-2025 unavailable in failover test")
                 try { readWsFrame(input) } catch (_: Exception) {}
                 return
             }

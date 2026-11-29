@@ -74,30 +74,13 @@ class VoiceActivityDetector(
         }
 
         // =========================================================================
-        // CASE 1A: WAITING FOR AI RESPONSE
-        // Strictly waiting for Gemini to finish generating or send first audio chunk.
-        // User audio, mic silence, or ambient noise MUST NOT trigger barge-in or onSpeechEnd!
-        // =========================================================================
-        if (isWaitingForAi) {
-            if (isUserSpeaking) {
-                isUserSpeaking = false
-                silenceStartTimestamp = 0L
-                consecutiveSpeechChunks = 0
-                postBufferChunksSent = 0
-            }
-            bargeInConsecutiveChunks = 0
-            aiSpeechStartTime = 0L
-            return
-        }
-
-        // =========================================================================
-        // CASE 1B: RAFEL IS ACTIVELY SPEAKING
-        // Strictly dedicated to intentional user barge-in detection.
+        // CASE 1: RAFEL IS ACTIVELY SPEAKING OR WAITING FOR AI RESPONSE
+        // Dedicated to intentional user barge-in detection.
         // Ambient noise, speaker acoustic coupling, and microphone silence MUST NOT
-        // trigger onSpeechEnd, turn completion, or accidental interruption!
+        // trigger onSpeechEnd or accidental interruption, while sustained loud user
+        // speech above bargeInThreshold cleanly initiates barge-in!
         // =========================================================================
-        if (isAiSpeaking) {
-            // If user state was left as speaking from prior trailing turn, reset it cleanly
+        if (isAiSpeaking || isWaitingForAi) {
             if (isUserSpeaking) {
                 isUserSpeaking = false
                 silenceStartTimestamp = 0L
@@ -109,7 +92,7 @@ class VoiceActivityDetector(
             val bargeInThreshold = maxOf(VoiceConfig.BARGE_IN_THRESHOLD, estimatedNoiseFloor * 2.8)
             val isBargeInSpeech = rms >= bargeInThreshold
 
-            // Maintain pre-roll buffer during AI speech in case barge-in occurs
+            // Maintain pre-roll buffer in case barge-in occurs
             if (preRollBuffer.size >= VoiceConfig.PRE_BUFFER_CHUNKS) {
                 preRollBuffer.removeFirst()
             }
@@ -118,7 +101,7 @@ class VoiceActivityDetector(
             if (isBargeInSpeech) {
                 bargeInConsecutiveChunks++
                 if (bargeInConsecutiveChunks >= VoiceConfig.VAD_MIN_BARGE_IN_CHUNKS) {
-                    RafelLogger.logDiagnostic("[BARGE-IN] user interrupted Rafel (rms=$rms, threshold=$bargeInThreshold)")
+                    RafelLogger.logDiagnostic("[BARGE-IN] user interrupted Rafel (waiting=$isWaitingForAi, speaking=$isAiSpeaking, rms=$rms, threshold=$bargeInThreshold)")
                     RafelLogger.logInterruption("Genuine user barge-in detected! RMS=$rms (Threshold=$bargeInThreshold)")
                     bargeInConsecutiveChunks = 0
                     consecutiveSpeechChunks = 0
@@ -126,10 +109,8 @@ class VoiceActivityDetector(
                     speechStartTimestamp = nowMs
                     silenceStartTimestamp = 0L
                     postBufferChunksSent = 0
-                    RafelLogger.trackUserSpeechStart()
-                    RafelLogger.logRafelVoice("SPEECH_STARTED", "bargeIn=true rms=$rms threshold=$bargeInThreshold")
 
-                    // 1. Notify service to instantly halt Rafel's playback and audio queue
+                    // 1. Notify service to cancel pending response / halt playback immediately
                     onBargeInDetected()
 
                     // 2. Forward pre-roll audio so initial syllable/word of user is not cut
@@ -143,8 +124,6 @@ class VoiceActivityDetector(
             } else {
                 bargeInConsecutiveChunks = 0
             }
-            // CRITICAL: When isAiSpeaking is true and no barge-in, we do NOTHING.
-            // Do NOT stream mic audio to Gemini, do NOT trigger onSpeechEnd!
             return
         }
 
@@ -190,12 +169,7 @@ class VoiceActivityDetector(
                     RafelLiveDiagnostics.speechStarted.value = true
                     RafelLiveDiagnostics.speechEnded.value = false
                     RafelLiveDiagnostics.log("SPEECH_STARTED")
-                    RafelLogger.trackUserSpeechStart()
-                    RafelLogger.logRafelVoice("SPEECH_STARTED", "rms=$rms threshold=$effectiveThreshold")
-                    RafelLogger.trace1UserSpeechStarted()
-                    RafelLogger.logVoice("user speech detected (rms=$rms, threshold=$effectiveThreshold)")
-                    RafelLogger.logDiagnostic("[VAD] speech started (rms=$rms, threshold=$effectiveThreshold)")
-                    RafelLogger.logVad("Speech started. RMS=$rms (NoiseFloor=$estimatedNoiseFloor)")
+                    RafelLogger.logDiagnostic("[VAD] speech started (rms=$rms, threshold=$effectiveThreshold, noiseFloor=$estimatedNoiseFloor)")
 
                     val preRoll = preRollBuffer.toList()
                     preRollBuffer.clear()
@@ -234,9 +208,7 @@ class VoiceActivityDetector(
 
                 if (now - silenceStartTimestamp >= dynamicSilenceTimeout) {
                     // Silence timeout reached -> user has finished speaking
-                    RafelLogger.trackUserSpeechEndConfirmed()
                     RafelLogger.logDiagnostic("[VAD] speech ended (silenceMs=$dynamicSilenceTimeout, utteranceMs=$totalSpeechDuration)")
-                    RafelLogger.logVad("Speech ended (silence=${dynamicSilenceTimeout}ms, utterance=${totalSpeechDuration}ms).")
                     finalizeSpeech()
                     return
                 }
@@ -244,9 +216,7 @@ class VoiceActivityDetector(
 
             // Max utterance safeguard (e.g. 20s)
             if (totalSpeechDuration >= VoiceConfig.VAD_MAX_UTTERANCE_MS) {
-                RafelLogger.trackUserSpeechEndConfirmed()
                 RafelLogger.logDiagnostic("[VAD] speech ended (max utterance safeguard: $totalSpeechDuration ms)")
-                RafelLogger.logVad("Max utterance duration reached (${totalSpeechDuration}ms). Finalizing speech.")
                 finalizeSpeech()
             }
         }
@@ -263,9 +233,6 @@ class VoiceActivityDetector(
         RafelLiveDiagnostics.speechEnded.value = true
         RafelLiveDiagnostics.speechStarted.value = false
         RafelLiveDiagnostics.log("SPEECH_ENDED")
-        RafelLogger.logRafelVoice("SPEECH_ENDED", "silence confirmed")
-        RafelLogger.logVoice("user speech ended")
-        RafelLogger.trace2UserSpeechEnded()
         RafelLogger.logDiagnostic("[VAD] speech ended -> silence confirmed")
         onSpeechEnd()
     }

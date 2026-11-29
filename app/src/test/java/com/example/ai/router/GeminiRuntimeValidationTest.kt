@@ -135,7 +135,7 @@ class GeminiRuntimeValidationTest {
                         "source=${RafelLiveDiagnostics.actualResponseSource.value})"
                 )
 
-                // Every turn MUST be served by GEMINI_REST (gemini-2.5-flash after gemini-3.5-flash 404 failover)
+                // Every turn MUST be served by GEMINI_REST (gemini-2.5-flash)
                 assertEquals("GEMINI_REST", RafelLiveDiagnostics.actualResponseSource.value)
                 assertEquals("GEMINI_REST_API", RafelLiveDiagnostics.activeProvider.value)
                 assertEquals("gemini-2.5-flash", RafelLiveDiagnostics.activeModel.value)
@@ -594,12 +594,6 @@ class GeminiRuntimeValidationTest {
         }
 
         private fun handleHttpPost(requestLine: String, body: String, output: OutputStream) {
-            if (requestLine.contains("gemini-3.5-flash")) {
-                val errJson = """{"error":{"code":404,"message":"models/gemini-3.5-flash is not found for API version v1beta"}}"""
-                writeHttpResponse(output, "404 Not Found", errJson)
-                return
-            }
-
             val replyText = when {
                 body.contains("StateFlow aur SharedFlow") ->
                     "StateFlow hamesha latest state value hold karta hai aur UI state ke liye bana hai, jabki SharedFlow one-time events broadcast karne ke kaam aata hai."
@@ -655,12 +649,6 @@ class GeminiRuntimeValidationTest {
 
             val setupFrame = readWsFrame(input) ?: return
             receivedWsSetupFrames.add(setupFrame)
-
-            if (setupFrame.contains("models/gemini-3.8-live")) {
-                writeWsCloseFrame(output, 1008, "models/gemini-3.8-live is not found for API version v1beta")
-                try { readWsFrame(input) } catch (_: Exception) {}
-                return
-            }
 
             writeWsTextFrame(output, """{"setupComplete":{}}""")
 

@@ -65,7 +65,7 @@ object VoiceConfig {
     const val VAD_MAX_UTTERANCE_MS = 25000L
 
     // Gemini Live Model - Native Audio
-    const val GEMINI_LIVE_MODEL = "models/gemini-3.8-live"
+    const val GEMINI_LIVE_MODEL = "models/gemini-2.5-flash-native-audio-preview-12-2025"
     // Sulafat: Gemini 2.5 Native Audio's warmest, sweetest, most emotionally expressive HD female voice
     const val GEMINI_VOICE_NAME = "Sulafat"
 }

@@ -85,7 +85,7 @@ class RafelConversationManager private constructor(private val appContext: Conte
                 }
                 if (loaded.isNotEmpty()) {
                     _messages.value = loaded
-                    RafelLogger.logVoice("Loaded ${loaded.size} unified conversation turns from memory.")
+                    RafelLogger.logDiagnostic("Loaded ${loaded.size} unified conversation turns from memory.")
                 }
             } catch (e: Exception) {
                 RafelLogger.logError("Failed to load conversation history from database", e)
@@ -284,7 +284,7 @@ class RafelConversationManager private constructor(private val appContext: Conte
             try {
                 // 1. Identify intent
                 val intentResult = AssistantIntentRouter.classifyIntent(clean)
-                RafelLogger.logGeminiResponse("Chat typed intent classified: ${intentResult.intent} (explicitAction=${intentResult.explicitAction})")
+                RafelLogger.logDiagnostic("Chat typed intent classified: ${intentResult.intent} (explicitAction=${intentResult.explicitAction})")
 
                 // 2. If it's a device/phone tool action
                 if (toolEngine != null && isActionIntent(intentResult.intent)) {

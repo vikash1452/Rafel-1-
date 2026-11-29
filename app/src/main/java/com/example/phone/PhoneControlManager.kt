@@ -450,25 +450,17 @@ class PhoneControlManager(private val context: Context) {
         android.util.Log.i("RAFEL_SCREEN_TRACE", "Stage 5: Preparing exact image-input message type (realtimeInput.mediaChunks mimeType=image/jpeg)...")
         android.util.Log.i("RAFEL_SCREEN_TRACE", "Stage 5 ready: Sending image payload of size ${frameBase64.length} chars over WebSocket.")
 
-        android.util.Log.i("RAFEL_SCREEN_TRACE", "Stage 6: Initiating WebSocket send...")
+        android.util.Log.i("RAFEL_SCREEN_TRACE", "Stage 6: Initiating WebSocket image frame send...")
         try {
             liveSession.sendImageFrame(frameBase64)
-            android.util.Log.i("RAFEL_SCREEN_TRACE", "Stage 6 success: WebSocket send completed successfully.")
+            android.util.Log.i("RAFEL_SCREEN_TRACE", "Stage 6 success: WebSocket image frame sent.")
         } catch (e: Exception) {
             android.util.Log.e("RAFEL_SCREEN_TRACE", "Stage 6 failed: WebSocket send threw exception: ${e.message}", e)
             return "ERROR: Failed to transmit screen frame to Gemini: ${e.message}"
         }
 
-        android.util.Log.i("RAFEL_SCREEN_TRACE", "Stage 7: Prompting model to analyze newly sent image...")
-        try {
-            liveSession.sendTextMessage("Analyze the screen image I just sent you and describe what is visible on my screen.")
-            android.util.Log.i("RAFEL_SCREEN_TRACE", "Stage 7 success: Prompt text sent to model for image analysis.")
-        } catch (e: Exception) {
-            android.util.Log.w("RAFEL_SCREEN_TRACE", "Stage 7 warning: Failed to send follow-up prompt: ${e.message}")
-        }
-
-        android.util.Log.i("RAFEL_SCREEN_TRACE", "Stage 8: Returning final response to user indicating screen frame was sent and is being analyzed.")
-        return "SUCCESS: Screen frame sent (${decodedBytes.size} bytes). Rafel is analyzing your screen now."
+        android.util.Log.i("RAFEL_SCREEN_TRACE", "Stage 7: Returning clean toolResponse so Gemini describes the sent frame.")
+        return "SUCCESS: Screen frame captured and sent (${decodedBytes.size} bytes). Describe what is visible on the user's screen now."
     }
 
     fun findContacts(namePattern: String): List<Pair<String, String>> {
@@ -490,19 +482,27 @@ class PhoneControlManager(private val context: Context) {
                 val startsWithMatches = mutableListOf<Pair<String, String>>()
                 val containsMatches = mutableListOf<Pair<String, String>>()
 
-                val cleanPattern = namePattern.lowercase().replace(Regex("[^a-z0-9 ]"), "").trim()
+                val cleanPattern = java.text.Normalizer.normalize(namePattern, java.text.Normalizer.Form.NFC)
+                    .lowercase(Locale.ROOT)
+                    .replace(Regex("[^\\p{L}\\p{M}\\p{N}\\s]"), " ")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
                 val searchWords = cleanPattern.split(" ").filter { it.isNotEmpty() }
 
                 while (cursor.moveToNext()) {
                     val contactName = cursor.getString(nameIdx) ?: continue
                     val contactNum = cursor.getString(numIdx) ?: continue
-                    val cleanContact = contactName.lowercase().replace(Regex("[^a-z0-9 ]"), "").trim()
+                    val cleanContact = java.text.Normalizer.normalize(contactName, java.text.Normalizer.Form.NFC)
+                        .lowercase(Locale.ROOT)
+                        .replace(Regex("[^\\p{L}\\p{M}\\p{N}\\s]"), " ")
+                        .replace(Regex("\\s+"), " ")
+                        .trim()
 
                     if (cleanContact.isEmpty()) continue
 
                     if (cleanContact == cleanPattern) {
                         exactMatches.add(Pair(contactName, contactNum))
-                    } else if (cleanContact.startsWith(cleanPattern)) {
+                    } else if (cleanPattern.isNotEmpty() && cleanContact.startsWith(cleanPattern)) {
                         startsWithMatches.add(Pair(contactName, contactNum))
                     } else if (searchWords.isNotEmpty() && searchWords.all { cleanContact.contains(it) }) {
                         containsMatches.add(Pair(contactName, contactNum))

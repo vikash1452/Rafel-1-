@@ -42,7 +42,7 @@ class UserTurnManager {
             timestamp = System.currentTimeMillis()
         )
         activeTurn.set(newTurn)
-        RafelLogger.logVoice("[TURN-START] userTurnId=$newTurnId")
+        RafelLogger.logDiagnostic("[TURN-START] userTurnId=$newTurnId")
         return newTurnId
     }
 
@@ -52,17 +52,16 @@ class UserTurnManager {
         while (true) {
             val current = activeTurn.get()
             if (current.userTurnId != turnId) {
-                RafelLogger.logVoice("[TURN-TRANSCRIPT-IGNORED] Turn $turnId is no longer active (current=${current.userTurnId})")
+                RafelLogger.logDiagnostic("[TURN-TRANSCRIPT-IGNORED] Turn $turnId is no longer active (current=${current.userTurnId})")
                 return false
             }
             if (current.consumedToolCallId != null) {
-                RafelLogger.logVoice("[TURN-TRANSCRIPT-IGNORED] Turn $turnId already consumed by tool ${current.consumedToolCallId}")
+                RafelLogger.logDiagnostic("[TURN-TRANSCRIPT-IGNORED] Turn $turnId already consumed by tool ${current.consumedToolCallId}")
                 return false
             }
             val updated = current.copy(transcript = cleanTranscript)
             if (activeTurn.compareAndSet(current, updated)) {
-                RafelLogger.logVoice("[TURN-TRANSCRIPT-UPDATE] userTurnId=$turnId transcript=\"$cleanTranscript\"")
-                RafelLogger.logUserTranscript(cleanTranscript)
+                RafelLogger.logDiagnostic("[TURN-TRANSCRIPT-UPDATE] userTurnId=$turnId transcriptLen=${cleanTranscript.length}")
                 return true
             }
         }
@@ -75,7 +74,7 @@ class UserTurnManager {
             if (current.isFrozen) return
             val updated = current.copy(isFrozen = true)
             if (activeTurn.compareAndSet(current, updated)) {
-                RafelLogger.logVoice("[TURN-FREEZE] userTurnId=$turnId (transcript=\"${updated.transcript ?: "NULL"}\")")
+                RafelLogger.logDiagnostic("[TURN-FREEZE] userTurnId=$turnId (hasTranscript=${!updated.transcript.isNullOrBlank()})")
                 return
             }
         }
@@ -95,7 +94,7 @@ class UserTurnManager {
             if (current.userTurnId != turnId) return
             val updated = current.copy(consumedToolCallId = toolCallId)
             if (activeTurn.compareAndSet(current, updated)) {
-                RafelLogger.logVoice("[TURN-CONSUMED] userTurnId=$turnId consumedBy=$toolCallId")
+                RafelLogger.logDiagnostic("[TURN-CONSUMED] userTurnId=$turnId consumedBy=$toolCallId")
                 return
             }
         }
