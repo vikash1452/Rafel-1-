@@ -391,4 +391,87 @@ class ToolIntentRoutingSafetyTest {
         )
         assertFalse("Pre-consumed turn must remain denied", preConsumedDecision.allowed)
     }
+
+    @Test
+    fun test22_DevanagariAndCrossScriptCall_Allowed() {
+        val devTurn = makeTurn(transcript = "राहुल को कॉल करो", toolCallId = "dev_cross_call_1")
+        val decision = ToolSafetyGate.evaluate(
+            "searchAndCallContact",
+            buildJsonObject { put("contactName", "Rahul") },
+            devTurn
+        )
+        assertTrue("Cross-script Devanagari speech with Latin contactName must be allowed: ${decision.reason}", decision.allowed)
+        assertEquals("CALL_CONTACT", decision.userIntent)
+        assertEquals("Rahul", decision.target)
+    }
+
+    @Test
+    fun test23_WhatsAppGenericAndConversational_AllowedWhileOpenAppBlocked() {
+        val genericTurn1 = makeTurn(transcript = "WhatsApp me message karo", toolCallId = "wa_gen_1")
+        val d1 = ToolSafetyGate.evaluate(
+            "sendWhatsAppMessage",
+            buildJsonObject { put("contactName", "Rahul"); put("message", "hi") },
+            genericTurn1
+        )
+        assertTrue("'WhatsApp me message karo' with contactName must be allowed: ${d1.reason}", d1.allowed)
+
+        val genericTurn2 = makeTurn(transcript = "WhatsApp par msg bhejo", toolCallId = "wa_gen_2")
+        val d2 = ToolSafetyGate.evaluate(
+            "sendWhatsAppMessage",
+            buildJsonObject { put("contactName", "Amit"); put("message", "hello") },
+            genericTurn2
+        )
+        assertTrue("'WhatsApp par msg bhejo' with contactName must be allowed: ${d2.reason}", d2.allowed)
+
+        val explicitTurn = makeTurn(transcript = "WhatsApp me Rahul ko message karo", toolCallId = "wa_gen_3")
+        val intentRes = AssistantIntentRouter.classifyIntent(explicitTurn.transcript)
+        assertEquals(AssistantIntent.SEND_WHATSAPP, intentRes.intent)
+        assertEquals("Rahul", intentRes.target)
+        val d3 = ToolSafetyGate.evaluate(
+            "sendWhatsAppMessage",
+            buildJsonObject { put("contactName", "Rahul"); put("message", "") },
+            explicitTurn
+        )
+        assertTrue("'WhatsApp me Rahul ko message karo' must be allowed: ${d3.reason}", d3.allowed)
+
+        val openTurn = makeTurn(transcript = "WhatsApp open karo", toolCallId = "wa_open_1")
+        val dOpenDenied = ToolSafetyGate.evaluate(
+            "sendWhatsAppMessage",
+            buildJsonObject { put("contactName", "Rahul"); put("message", "") },
+            openTurn
+        )
+        assertFalse("Pure 'WhatsApp open karo' must NOT trigger sendWhatsAppMessage", dOpenDenied.allowed)
+
+        val dOpenAllowed = ToolSafetyGate.evaluate(
+            "openApp",
+            buildJsonObject { put("appName", "WhatsApp") },
+            openTurn
+        )
+        assertTrue("'WhatsApp open karo' must allow openApp", dOpenAllowed.allowed)
+    }
+
+    @Test
+    fun test24_OpenAppShortAndHindiVerbs_Allowed() {
+        val utterances = listOf(
+            "YouTube khol",
+            "YouTube खोल",
+            "YouTube chala",
+            "YouTube चला",
+            "Start YouTube",
+            "YouTube ओपन करो"
+        )
+        for ((idx, utterance) in utterances.withIndex()) {
+            val intentRes = AssistantIntentRouter.classifyIntent(utterance)
+            assertEquals("Intent for '$utterance' must be OPEN_APP", AssistantIntent.OPEN_APP, intentRes.intent)
+            assertEquals("YouTube", intentRes.target)
+
+            val turn = makeTurn(transcript = utterance, toolCallId = "open_verb_$idx")
+            val decision = ToolSafetyGate.evaluate(
+                "openApp",
+                buildJsonObject { put("appName", "YouTube") },
+                turn
+            )
+            assertTrue("openApp must be allowed for '$utterance': ${decision.reason}", decision.allowed)
+        }
+    }
 }

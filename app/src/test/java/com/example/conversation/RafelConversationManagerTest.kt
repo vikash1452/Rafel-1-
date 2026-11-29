@@ -111,4 +111,42 @@ class RafelConversationManagerTest {
         assertTrue(prompt.contains("Main samajh gayi"))
         assertTrue(prompt.contains("Main kar rahi hoon"))
     }
+
+    @Test
+    fun testChatModeDeviceControls_BrightnessSimMapsPlayMedia() = kotlinx.coroutines.runBlocking {
+        org.robolectric.shadows.ShadowLog.clear()
+        val toolEngine = com.example.tools.ToolExecutionEngine(context)
+        val commands = listOf(
+            "brightness 70 kar do" to "setBrightness",
+            "sim info batao" to "getSimCardInfo",
+            "navigate to Delhi" to "openMaps",
+            "play Arijit Singh song" to "playMedia"
+        )
+
+        for ((command, expectedTool) in commands) {
+            val initialCount = conversationManager.messages.value.size
+            conversationManager.processUserTextMessage(
+                text = command,
+                apiKey = "",
+                toolEngine = toolEngine
+            )
+
+            var executed = false
+            for (attempt in 0 until 40) {
+                val traceLogs = org.robolectric.shadows.ShadowLog.getLogsForTag("RAFEL_MESSAGE_TRACE")
+                if (traceLogs.any { it.msg.contains("Stage 8: Tool $expectedTool execution result") }) {
+                    executed = true
+                    break
+                }
+                kotlinx.coroutines.delay(50)
+            }
+            assertTrue("Expected Chat Mode command '$command' to execute tool '$expectedTool'", executed)
+
+            val msgs = conversationManager.messages.value
+            assertTrue("Expected user + assistant messages for '$command'", msgs.size >= initialCount + 2)
+            val reply = msgs.last()
+            assertEquals(UnifiedMessageType.RAFEL_TEXT, reply.type)
+            assertFalse("Tool '$expectedTool' should not be denied: ${reply.text}", reply.text.contains("Denied", ignoreCase = true))
+        }
+    }
 }

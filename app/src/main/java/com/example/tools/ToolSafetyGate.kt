@@ -240,6 +240,9 @@ object ToolSafetyGate {
                 val isCallIntent = matched != null
                 val intentTarget = matched?.target ?: semanticResult.target
                 val effectiveTarget = args["contactName"]?.jsonPrimitive?.content
+                    ?: args["recipient"]?.jsonPrimitive?.content
+                    ?: args["name"]?.jsonPrimitive?.content
+                    ?: args["phoneNumber"]?.jsonPrimitive?.content
                     ?: args["target"]?.jsonPrimitive?.content
                     ?: intentTarget
                 val isValidTarget = !effectiveTarget.isNullOrBlank() &&
@@ -247,7 +250,12 @@ object ToolSafetyGate {
                     !effectiveTarget.equals("राफेल", ignoreCase = true) &&
                     !effectiveTarget.equals("me", ignoreCase = true)
 
+                val isCrossScript = intentTarget != null && effectiveTarget != null &&
+                    ((hasDevanagari(intentTarget) && hasLatin(effectiveTarget)) ||
+                        (hasLatin(intentTarget) && hasDevanagari(effectiveTarget)))
+
                 val targetsMatch = intentTarget == null || effectiveTarget == null ||
+                    isCrossScript ||
                     effectiveTarget.contains(intentTarget, ignoreCase = true) ||
                     intentTarget.contains(effectiveTarget, ignoreCase = true)
 
@@ -269,8 +277,23 @@ object ToolSafetyGate {
 
             "sendWhatsAppMessage" -> {
                 val matched = matchingIntent(AssistantIntent.SEND_WHATSAPP)
-                val isWhatsAppIntent = matched != null
+                val hasWhatsAppKeyword = lowerTranscript.contains("whatsapp") ||
+                    lowerTranscript.contains("व्हाट्सएप") ||
+                    lowerTranscript.contains("व्हाट्सऐप")
+                val whatsAppMessagingVerbs = listOf(
+                    "message", "msg", "bhejo", "karo", "send", "likho",
+                    "मैसेज", "भेजो", "करो", "लिखो"
+                )
+                val isPureAppLaunch = semanticResult.intent == AssistantIntent.OPEN_APP &&
+                    listOf("message", "msg", "bhejo", "send", "likho", "मैसेज", "भेजो", "लिखो")
+                        .none { lowerTranscript.contains(it) }
+                val hasExplicitWhatsAppMessaging = semanticResult.intent != AssistantIntent.GREETING &&
+                    !isPureAppLaunch &&
+                    hasWhatsAppKeyword &&
+                    whatsAppMessagingVerbs.any { lowerTranscript.contains(it) }
+                val isWhatsAppIntent = matched != null || hasExplicitWhatsAppMessaging
                 val effectiveTarget = args["contactName"]?.jsonPrimitive?.content
+                    ?: args["recipient"]?.jsonPrimitive?.content
                     ?: args["target"]?.jsonPrimitive?.content
                     ?: matched?.target
                     ?: semanticResult.target
@@ -432,12 +455,18 @@ object ToolSafetyGate {
             "openApp" -> {
                 val matchedOpen = matchingIntent(AssistantIntent.OPEN_APP)
                 val hasExplicitOpenVerb = lowerTranscript.contains("kholo") ||
+                    lowerTranscript.contains("khol") ||
                     lowerTranscript.contains("open") ||
                     lowerTranscript.contains("launch") ||
+                    lowerTranscript.contains("start") ||
                     lowerTranscript.contains("chalao") ||
+                    lowerTranscript.contains("chala") ||
                     lowerTranscript.contains("खोलो") ||
                     lowerTranscript.contains("खोल दो") ||
+                    lowerTranscript.contains("खोल") ||
                     lowerTranscript.contains("चलाओ") ||
+                    lowerTranscript.contains("चला") ||
+                    lowerTranscript.contains("ओपन") ||
                     lowerTranscript.contains("लॉन्च")
                 val effectiveApp = args["packageName"]?.jsonPrimitive?.content
                     ?: args["appName"]?.jsonPrimitive?.content
@@ -844,4 +873,8 @@ object ToolSafetyGate {
 
         return decision
     }
+
+    private fun hasDevanagari(text: String): Boolean = text.any { it in '\u0900'..'\u097F' }
+
+    private fun hasLatin(text: String): Boolean = text.any { it in 'a'..'z' || it in 'A'..'Z' }
 }

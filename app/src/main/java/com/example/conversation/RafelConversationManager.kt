@@ -117,6 +117,42 @@ class RafelConversationManager private constructor(private val appContext: Conte
     }
 
     @Volatile
+    private var lastUserVoiceTurnKey: String? = null
+    @Volatile
+    private var lastUserVoiceMsgId: String? = null
+
+    /**
+     * Replaces or creates the active USER_VOICE bubble with the accumulated input transcription
+     * for a live voice turn so streaming chunks never create duplicate partial user bubbles.
+     */
+    fun updateUserVoiceTranscript(turnKey: String, fullTurnText: String, persistToDb: Boolean = false) {
+        val clean = fullTurnText.trim()
+        if (clean.isBlank()) return
+
+        memoryManager.observeUserUtterance(clean)
+        val now = System.currentTimeMillis()
+
+        val existingMsgId = if (lastUserVoiceTurnKey == turnKey) lastUserVoiceMsgId else null
+        if (existingMsgId != null && _messages.value.any { it.id == existingMsgId }) {
+            updateMessageTextById(existingMsgId, clean)
+        } else {
+            val msg = UnifiedMessage(
+                id = UUID.randomUUID().toString(),
+                type = UnifiedMessageType.USER_VOICE,
+                text = clean,
+                timestamp = now
+            )
+            lastUserVoiceTurnKey = turnKey
+            lastUserVoiceMsgId = msg.id
+            appendMessage(msg)
+        }
+
+        if (persistToDb) {
+            persistTurn("user", clean, "USER_VOICE", now)
+        }
+    }
+
+    @Volatile
     private var forceNewAssistantVoiceBubble = false
 
     /**
@@ -668,6 +704,21 @@ class RafelConversationManager private constructor(private val appContext: Conte
                     "torch_on" -> Pair("toggleTorch", buildJsonObject { put("state", "on") })
                     "torch_off" -> Pair("toggleTorch", buildJsonObject { put("state", "off") })
                     "volume" -> Pair("adjustVolume", buildJsonObject { put("direction", intentResult.secondaryData ?: "up") })
+                    "brightness" -> {
+                        val level = intentResult.secondaryData?.toIntOrNull()?.coerceIn(0, 100) ?: 50
+                        Pair("setBrightness", buildJsonObject { put("level", level) })
+                    }
+                    "sim" -> Pair("getSimCardInfo", buildJsonObject {})
+                    "maps", "navigate" -> {
+                        val destination = intentResult.secondaryData?.trim()
+                        if (destination.isNullOrBlank()) null
+                        else Pair("openMaps", buildJsonObject { put("destination", destination) })
+                    }
+                    "play_media" -> {
+                        val mediaQuery = intentResult.secondaryData?.trim()
+                        if (mediaQuery.isNullOrBlank()) null
+                        else Pair("playMedia", buildJsonObject { put("query", mediaQuery) })
+                    }
                     "location" -> Pair("getCurrentLocation", buildJsonObject {})
                     "notifications" -> Pair("openNotificationPanel", buildJsonObject {})
                     "quick_settings" -> Pair("openQuickSettings", buildJsonObject {})

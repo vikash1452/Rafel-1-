@@ -1146,7 +1146,6 @@ PHONE TOOLS (SILENT & NATURAL):
                     }
                 }
                 if (!inText.isNullOrBlank()) {
-                    liveInputTranscript = inText
                     if (BuildConfig.DEBUG) {
                         android.util.Log.i("RAFEL-DIAGNOSTIC", "INPUT_TRANSCRIPT: text=\"$inText\"")
                     }
@@ -1273,6 +1272,15 @@ PHONE TOOLS (SILENT & NATURAL):
                         jsonMsg.get("turnComplete")?.jsonPrimitive?.booleanOrNull == true
 
                 if (isTurnComplete) {
+                    synchronized(turnSyncLock) {
+                        val t = currentTurn
+                        val finalUserText = t?.transcript?.trim()
+                        if (t != null && !finalUserText.isNullOrBlank() && !t.persistedToDb) {
+                            t.persistedToDb = true
+                            com.example.conversation.RafelConversationManager.getInstance(context)
+                                .updateUserVoiceTranscript(t.turnId, finalUserText, persistToDb = true)
+                        }
+                    }
                     if (currentTurnOutputTranscript.isNotEmpty()) {
                         updateAssistantOutputTranscript(currentTurnOutputTranscript.toString(), persistToDb = true)
                     }
@@ -1322,9 +1330,9 @@ PHONE TOOLS (SILENT & NATURAL):
                 }
             }
 
-            if (jsonMsg.containsKey("toolCall")) {
-                val toolCallObj = jsonMsg["toolCall"]?.jsonObject
-                val functionCalls = toolCallObj?.get("functionCalls")?.jsonArray
+            val toolCallObj = (jsonMsg["toolCall"] ?: jsonMsg["tool_call"])?.jsonObject
+            if (toolCallObj != null) {
+                val functionCalls = (toolCallObj["functionCalls"] ?: toolCallObj["function_calls"])?.jsonArray
 
                 functionCalls?.forEach { callElement ->
                     val callObj = callElement.jsonObject
@@ -1359,7 +1367,9 @@ PHONE TOOLS (SILENT & NATURAL):
         @Volatile var isFrozen: Boolean = false,
         @Volatile var transcript: String? = null,
         val consumed: AtomicBoolean = AtomicBoolean(false),
-        val executedToolCallIds: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
+        val executedToolCallIds: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf()),
+        @Volatile var hasUiMessage: Boolean = false,
+        @Volatile var persistedToDb: Boolean = false
     )
 
     private val turnSeqCounter = AtomicLong(0L)
@@ -1379,6 +1389,14 @@ PHONE TOOLS (SILENT & NATURAL):
     @Volatile private var lastTurnId: String = ""
 
     fun onTurnAudioStart(): String = synchronized(turnSyncLock) {
+        currentTurn?.let { prevTurn ->
+            val prevText = prevTurn.transcript?.trim()
+            if (!prevText.isNullOrBlank() && !prevTurn.persistedToDb) {
+                prevTurn.persistedToDb = true
+                com.example.conversation.RafelConversationManager.getInstance(context)
+                    .updateUserVoiceTranscript(prevTurn.turnId, prevText, persistToDb = true)
+            }
+        }
         val newTurnId = "turn_live_${System.currentTimeMillis()}_${turnSeqCounter.incrementAndGet()}"
         activeTurnStartTime = System.currentTimeMillis()
         activeTurnAudioBytes = 0L
@@ -1415,12 +1433,54 @@ PHONE TOOLS (SILENT & NATURAL):
     }
 
     fun onUserTranscriptReceived(transcript: String) = synchronized(turnSyncLock) {
-        val turn = currentTurn
-        if (turn != null) {
-            turn.transcript = transcript
-            addMessage("You: $transcript")
-            com.example.conversation.RafelConversationManager.getInstance(context).addUserVoiceMessage(transcript)
+        val incoming = transcript.trim()
+        if (incoming.isBlank()) return@synchronized
+
+        val turn = currentTurn ?: run {
+            val newTurnId = "turn_live_${System.currentTimeMillis()}_${turnSeqCounter.incrementAndGet()}"
+            ActiveUserTurn(
+                turnId = newTurnId,
+                startTimeMs = System.currentTimeMillis()
+            ).also { created ->
+                currentTurn = created
+                lastTurnId = created.turnId
+                RafelLogger.logDiagnostic("Created ActiveUserTurn for incoming transcript: ${created.turnId}")
+            }
         }
+
+        val existing = turn.transcript?.trim().orEmpty()
+        val accumulated = when {
+            existing.isEmpty() -> incoming
+            incoming.startsWith(existing, ignoreCase = true) -> incoming
+            existing.endsWith(incoming, ignoreCase = true) -> existing
+            else -> "$existing $incoming"
+        }
+
+        turn.transcript = accumulated
+        liveInputTranscript = accumulated
+
+        if (BuildConfig.DEBUG) {
+            android.util.Log.i("RAFEL-DIAGNOSTIC", "INPUT_TRANSCRIPT_ACCUMULATED: turnId=${turn.turnId}, text=\"$accumulated\"")
+        }
+
+        val uiLine = "You: $accumulated"
+        val currentMsgs = _messages.value
+        if (turn.hasUiMessage) {
+            val idx = currentMsgs.indexOfLast { it.startsWith("You: ") }
+            if (idx >= 0) {
+                val updated = currentMsgs.toMutableList()
+                updated[idx] = uiLine
+                _messages.value = updated
+            } else {
+                addMessage(uiLine)
+            }
+        } else {
+            turn.hasUiMessage = true
+            addMessage(uiLine)
+        }
+
+        com.example.conversation.RafelConversationManager.getInstance(context)
+            .updateUserVoiceTranscript(turn.turnId, accumulated, persistToDb = false)
     }
 
     fun setUserTranscript(transcript: String) {
@@ -1789,6 +1849,9 @@ PHONE TOOLS (SILENT & NATURAL):
         useMinimalSetupFallback = false
         useV1BetaFallback = false
         activeSessionUsesV1Alpha = false
+        synchronized(turnSyncLock) {
+            currentTurn = null
+        }
         RafelLiveDiagnostics.webSocketState.value = "DISCONNECTED"
         RafelLiveDiagnostics.setupComplete.value = false
         updateState(RafelVoiceState.IDLE)

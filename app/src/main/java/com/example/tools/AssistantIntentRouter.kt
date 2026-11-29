@@ -497,11 +497,35 @@ object AssistantIntentRouter {
         var target: String? = null
         var message: String? = null
 
-        val enPattern1 = Regex("^(?:send\\s+(?:a\\s+)?whatsapp(?:\\s+message)?\\s+to|whatsapp)\\s+([$TARGET_CHARS]+?)(?:\\s+(?:saying|with|that|message)\\s+(.+))?$")
-        enPattern1.find(clean)?.let {
+        // Hinglish: "whatsapp par/me/mein/pe <target> ko [message/msg] bhejo/likho/karo [ki] <msg>"
+        // Checked before bare "whatsapp <target>" English pattern so "me <target> ko" is not captured as target.
+        val hiPattern2 = Regex("^whatsapp\\s+(?:par|me|mein|pe)\\s+([$TARGET_CHARS]+?)\\s+ko\\s+(?:(?:message|msg)\\s+)?(?:bhejo|bhej do|karo|kar do|likho)(?:\\s+(?:ki\\s+)?(.+))?$")
+        hiPattern2.find(clean)?.let {
             target = it.groupValues[1].trim()
             if (it.groupValues.size > 2 && it.groupValues[2].isNotBlank()) {
                 message = it.groupValues[2].trim()
+            }
+        }
+
+        // Devanagari: "व्हाट्सएप पर/पे/में <target> को [मैसेज] भेजो/भेज दो/लिखो [कि <msg>]"
+        if (target == null) {
+            val waGroup = "(?:व्हाट्सएप|व्हाट्सऐप|वॉट्सऐप|वाट्सएप|whatsapp)"
+            val devPattern3 = Regex("^$waGroup\\s+(?:पर|पे|में)\\s+([$TARGET_CHARS]+?)\\s+को\\s+(?:(?:मैसेज|संदेश|message)\\s+)?(?:भेजो|भेज दो|लिखो|करो|कर दो)(?:\\s+(?:कि\\s+)?(.+))?$")
+            devPattern3.find(clean)?.let {
+                target = it.groupValues[1].trim()
+                if (it.groupValues.size > 2 && it.groupValues[2].isNotBlank()) {
+                    message = it.groupValues[2].trim()
+                }
+            }
+        }
+
+        if (target == null) {
+            val enPattern1 = Regex("^(?:send\\s+(?:a\\s+)?whatsapp(?:\\s+message)?\\s+to|whatsapp)\\s+([$TARGET_CHARS]+?)(?:\\s+(?:saying|with|that|message)\\s+(.+))?$")
+            enPattern1.find(clean)?.let {
+                target = it.groupValues[1].trim()
+                if (it.groupValues.size > 2 && it.groupValues[2].isNotBlank()) {
+                    message = it.groupValues[2].trim()
+                }
             }
         }
 
@@ -540,17 +564,6 @@ object AssistantIntentRouter {
             }
         }
 
-        // Hinglish: "whatsapp par <target> ko [message] bhejo/likho [ki] <msg>"
-        if (target == null) {
-            val hiPattern2 = Regex("^whatsapp\\s+par\\s+([$TARGET_CHARS]+?)\\s+ko\\s+(?:message\\s+)?(?:bhejo|bhej do|karo|kar do|likho)(?:\\s+(?:ki\\s+)?(.+))?$")
-            hiPattern2.find(clean)?.let {
-                target = it.groupValues[1].trim()
-                if (it.groupValues.size > 2 && it.groupValues[2].isNotBlank()) {
-                    message = it.groupValues[2].trim()
-                }
-            }
-        }
-
         // Devanagari: "<target> को व्हाट्सएप [पर] [मैसेज/संदेश] भेजो/भेज दो/लिखो/करो/कर दो [कि <msg>]"
         if (target == null) {
             val waGroup = "(?:व्हाट्सएप|व्हाट्सऐप|वॉट्सऐप|वाट्सएप|whatsapp)"
@@ -574,18 +587,6 @@ object AssistantIntentRouter {
                     if (candidateMsg !in listOf("मैसेज", "संदेश", "message", "पर")) {
                         message = candidateMsg
                     }
-                }
-            }
-        }
-
-        // Devanagari: "व्हाट्सएप पर <target> को [मैसेज] भेजो/भेज दो/लिखो [कि <msg>]"
-        if (target == null) {
-            val waGroup = "(?:व्हाट्सएप|व्हाट्सऐप|वॉट्सऐप|वाट्सएप|whatsapp)"
-            val devPattern3 = Regex("^$waGroup\\s+(?:पर|पे|में)\\s+([$TARGET_CHARS]+?)\\s+को\\s+(?:(?:मैसेज|संदेश|message)\\s+)?(?:भेजो|भेज दो|लिखो|करो|कर दो)(?:\\s+(?:कि\\s+)?(.+))?$")
-            devPattern3.find(clean)?.let {
-                target = it.groupValues[1].trim()
-                if (it.groupValues.size > 2 && it.groupValues[2].isNotBlank()) {
-                    message = it.groupValues[2].trim()
                 }
             }
         }
@@ -916,8 +917,8 @@ object AssistantIntentRouter {
 
     private fun matchOpenApp(clean: String, raw: String): SemanticIntentResult? {
         val openVerbs = listOf(
-            "open ", "launch ", "start ", " kholo", " open karo", " chalao", " launch karo",
-            " खोलो", " खोल दो", " चलाओ", " चला दो", " चालू करो", " शुरू करो", " ओपन करो", " लॉन्च करो"
+            "open ", "launch ", "start ", " kholo", " khol", " open karo", " chalao", " chala", " launch karo",
+            " खोलो", " खोल दो", " खोल", " चलाओ", " चला दो", " चला", " चालू करो", " शुरू करो", " ओपन करो", " ओपन", " लॉन्च करो"
         )
         val hasOpenVerb = openVerbs.any { clean.startsWith(it) || clean.endsWith(it) || clean.contains(it) }
         if (!hasOpenVerb) return null
@@ -929,7 +930,7 @@ object AssistantIntentRouter {
         }
 
         if (appName == null) {
-            Regex("^([$TARGET_CHARS]+?)\\s+(?:kholo|chalao|open karo|launch karo|khol do|खोलो|खोल दो|चलाओ|चला दो|चालू करो|शुरू करो|ओपन करो|लॉन्च करो)$")
+            Regex("^([$TARGET_CHARS]+?)\\s+(?:kholo|khol do|khol|chalao|chala do|chala|open karo|launch karo|खोलो|खोल दो|खोल|चलाओ|चला दो|चला|चालू करो|शुरू करो|ओपन करो|ओपन|लॉन्च करो)$")
                 .find(clean)?.let {
                     appName = it.groupValues[1].trim()
                 }
@@ -1002,7 +1003,43 @@ object AssistantIntentRouter {
             return SemanticIntentResult(AssistantIntent.DEVICE_CONTROL, true, "volume", dir, 0.95f, "Volume adjustment command ($dir)")
         }
         if (clean.contains("brightness") || clean.contains("roshni") || clean.contains("ब्राइटनेस") || clean.contains("रोशनी")) {
-            return SemanticIntentResult(AssistantIntent.DEVICE_CONTROL, true, "brightness", null, 0.95f, "Brightness control command")
+            val explicitLevel = Regex("\\b(\\d{1,3})\\b").find(clean)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(0, 100)
+            val levelStr = when {
+                explicitLevel != null -> explicitLevel.toString()
+                clean.contains("max") || clean.contains("full") || clean.contains("high") ||
+                    clean.contains("zyada") || clean.contains("badha") || clean.contains("बढ़ा") || clean.contains("फुल") -> "85"
+                clean.contains("low") || clean.contains("kam") || clean.contains("down") ||
+                    clean.contains("ghata") || clean.contains("कम") || clean.contains("घटा") -> "25"
+                else -> "50"
+            }
+            return SemanticIntentResult(AssistantIntent.DEVICE_CONTROL, true, "brightness", levelStr, 0.95f, "Brightness control command")
+        }
+        if (Regex("\\bsim\\b").containsMatchIn(clean) || clean.contains("सिम")) {
+            return SemanticIntentResult(AssistantIntent.DEVICE_CONTROL, true, "sim", null, 0.94f, "SIM card info command")
+        }
+        Regex("^(?:navigate\\s+to|maps\\s+(?:on|me|par|pe)|open\\s+maps\\s+(?:for|to))\\s+(.+)$").find(clean)?.let { m ->
+            val dest = m.groupValues[1].trim()
+            if (dest.isNotBlank()) {
+                return SemanticIntentResult(AssistantIntent.DEVICE_CONTROL, true, "maps", dest, 0.95f, "Maps navigation command")
+            }
+        }
+        Regex("^(.+?)\\s+(?:ka\\s+rasta\\s+batao|ka\\s+rasta\\s+dikhao|का\\s+रास्ता\\s+बताओ|का\\s+रास्ता\\s+दिखाओ)$").find(clean)?.let { m ->
+            val dest = m.groupValues[1].trim()
+            if (dest.isNotBlank()) {
+                return SemanticIntentResult(AssistantIntent.DEVICE_CONTROL, true, "maps", dest, 0.94f, "Maps navigation command")
+            }
+        }
+        Regex("^(?:play|bajaao|bajao)\\s+(.+)$").find(clean)?.let { m ->
+            val query = m.groupValues[1].trim()
+            if (query.isNotBlank() && !query.contains("store") && !query.contains("game")) {
+                return SemanticIntentResult(AssistantIntent.DEVICE_CONTROL, true, "play_media", query, 0.94f, "Play media command")
+            }
+        }
+        Regex("^(.+?)\\s+(?:gaana|song|music|गाना|सॉन्ग|म्यूजिक)\\s+(?:play\\s+karo|bajaao|bajao|chalao|बजाओ|चलाओ|लगाओ|प्ले\\s+करो)$").find(clean)?.let { m ->
+            val query = m.groupValues[1].trim()
+            if (query.isNotBlank()) {
+                return SemanticIntentResult(AssistantIntent.DEVICE_CONTROL, true, "play_media", query, 0.94f, "Play media command")
+            }
         }
         if (clean.contains("where am i") || clean.contains("meri location") || clean.contains("location kya hai") ||
             clean.contains("kahan hoon") || clean.contains("मेरी लोकेशन") || clean.contains("लोकेशन क्या है") ||
