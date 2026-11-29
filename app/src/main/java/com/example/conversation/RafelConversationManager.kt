@@ -14,6 +14,7 @@ import com.example.tools.ToolSafetyGate
 import com.example.tools.UserTurnContext
 import com.example.voice.RafelLogger
 import com.example.voice.VoiceBehaviorSettings
+import com.example.voice.VoiceConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -347,6 +348,8 @@ class RafelConversationManager private constructor(private val appContext: Conte
                 val streamBuffer = StringBuilder()
                 var streamingBubbleCreated = false
 
+                val enableSearchGrounding = VoiceConfig.isGoogleSearchGroundingEnabled(appContext) &&
+                    manager.healthMonitor.isOnline.value
                 val responseResult = if (geminiTextClientOverride == null &&
                     manager.cloudInferenceEnabled.value &&
                     manager.healthMonitor.isOnline.value &&
@@ -357,6 +360,7 @@ class RafelConversationManager private constructor(private val appContext: Conte
                         recentHistory = history,
                         newPrompt = clean,
                         relevantMemorySummary = relevantMemPrompt,
+                        enableSearchGrounding = enableSearchGrounding,
                         onPartialChunk = { delta ->
                             if (delta.isNotEmpty()) {
                                 streamBuffer.append(delta)
@@ -388,7 +392,8 @@ class RafelConversationManager private constructor(private val appContext: Conte
                             apiKey = effectiveKey,
                             recentHistory = history,
                             newPrompt = clean,
-                            relevantMemorySummary = relevantMemPrompt
+                            relevantMemorySummary = relevantMemPrompt,
+                            enableSearchGrounding = enableSearchGrounding
                         )
                     }
                 } else {
@@ -396,7 +401,8 @@ class RafelConversationManager private constructor(private val appContext: Conte
                         apiKey = effectiveKey,
                         recentHistory = history,
                         newPrompt = clean,
-                        relevantMemorySummary = relevantMemPrompt
+                        relevantMemorySummary = relevantMemPrompt,
+                        enableSearchGrounding = enableSearchGrounding
                     )
                 }
 
@@ -619,6 +625,17 @@ class RafelConversationManager private constructor(private val appContext: Conte
             AssistantIntent.SEND_EMAIL,
             AssistantIntent.SEARCH_YOUTUBE,
             AssistantIntent.DEVICE_CONTROL,
+            AssistantIntent.SET_ALARM,
+            AssistantIntent.SET_TIMER,
+            AssistantIntent.TOGGLE_SETTING,
+            AssistantIntent.MEDIA_CONTROL,
+            AssistantIntent.DEVICE_STATUS,
+            AssistantIntent.SAVE_NOTE,
+            AssistantIntent.GET_NOTES,
+            AssistantIntent.SET_REMINDER,
+            AssistantIntent.READ_SCREEN_TEXT,
+            AssistantIntent.ACCESSIBILITY_GESTURE,
+            AssistantIntent.RECENT_CALLS,
             AssistantIntent.DESCRIBE_SCREEN,
             AssistantIntent.STOP_SCREEN_SHARE,
             AssistantIntent.CONFIRM_ACTION,
@@ -731,6 +748,85 @@ class RafelConversationManager private constructor(private val appContext: Conte
                     else -> null
                 }
             }
+            AssistantIntent.SET_ALARM -> {
+                val timeParts = (intentResult.target ?: "07:00").split(":")
+                val hour = timeParts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 23) ?: 7
+                val minute = timeParts.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: 0
+                Pair("setAlarm", buildJsonObject {
+                    put("hour", hour)
+                    put("minute", minute)
+                    if (!intentResult.secondaryData.isNullOrBlank()) {
+                        put("label", intentResult.secondaryData)
+                    }
+                })
+            }
+            AssistantIntent.SET_TIMER -> {
+                val seconds = intentResult.target?.toIntOrNull()?.coerceAtLeast(1) ?: 300
+                Pair("setTimer", buildJsonObject {
+                    put("seconds", seconds)
+                    if (!intentResult.secondaryData.isNullOrBlank()) {
+                        put("label", intentResult.secondaryData)
+                    }
+                })
+            }
+            AssistantIntent.TOGGLE_SETTING -> {
+                val setting = intentResult.target ?: "wifi"
+                val state = intentResult.secondaryData ?: "on"
+                Pair("toggleDeviceSetting", buildJsonObject {
+                    put("setting", setting)
+                    put("state", state)
+                })
+            }
+            AssistantIntent.MEDIA_CONTROL -> {
+                val action = intentResult.target ?: "pause"
+                Pair("controlMedia", buildJsonObject { put("action", action) })
+            }
+            AssistantIntent.DEVICE_STATUS -> {
+                val type = intentResult.target ?: "all"
+                Pair("getDeviceStatus", buildJsonObject { put("type", type) })
+            }
+            AssistantIntent.SAVE_NOTE -> {
+                val content = intentResult.target ?: return null
+                Pair("saveNote", buildJsonObject { put("content", content) })
+            }
+            AssistantIntent.GET_NOTES -> {
+                val query = intentResult.target.orEmpty()
+                Pair("getNotes", buildJsonObject {
+                    if (query.isNotBlank()) put("query", query)
+                })
+            }
+            AssistantIntent.SET_REMINDER -> {
+                val title = intentResult.target ?: return null
+                val meta = intentResult.secondaryData.orEmpty()
+                Pair("setReminder", buildJsonObject {
+                    put("title", title)
+                    when {
+                        meta.startsWith("delay:") -> {
+                            val mins = meta.removePrefix("delay:").toIntOrNull() ?: 15
+                            put("delayMinutes", mins)
+                        }
+                        meta.startsWith("time:") -> {
+                            val ms = meta.removePrefix("time:").toLongOrNull()
+                            if (ms != null) put("triggerAtMillis", ms)
+                        }
+                    }
+                })
+            }
+            AssistantIntent.READ_SCREEN_TEXT -> {
+                Pair("readScreenText", buildJsonObject {})
+            }
+            AssistantIntent.ACCESSIBILITY_GESTURE -> {
+                val action = intentResult.target ?: "back"
+                Pair("accessibilityGesture", buildJsonObject { put("action", action) })
+            }
+            AssistantIntent.RECENT_CALLS -> {
+                val filter = intentResult.target ?: "all"
+                val limit = intentResult.secondaryData?.toIntOrNull() ?: 5
+                Pair("getRecentCalls", buildJsonObject {
+                    put("filter", filter)
+                    put("limit", limit)
+                })
+            }
             AssistantIntent.DESCRIBE_SCREEN -> {
                 Pair("describeScreen", buildJsonObject {})
             }
@@ -758,10 +854,21 @@ class RafelConversationManager private constructor(private val appContext: Conte
             AssistantIntent.EXPLAIN_MESSAGE,
             AssistantIntent.CLEAR_MESSAGE_CACHE,
             AssistantIntent.DEVICE_CONTROL,
+            AssistantIntent.SET_ALARM,
+            AssistantIntent.SET_TIMER,
+            AssistantIntent.TOGGLE_SETTING,
+            AssistantIntent.MEDIA_CONTROL,
+            AssistantIntent.DEVICE_STATUS,
+            AssistantIntent.SAVE_NOTE,
+            AssistantIntent.GET_NOTES,
+            AssistantIntent.SET_REMINDER,
+            AssistantIntent.READ_SCREEN_TEXT,
+            AssistantIntent.ACCESSIBILITY_GESTURE,
+            AssistantIntent.RECENT_CALLS,
             AssistantIntent.DESCRIBE_SCREEN,
             AssistantIntent.STOP_SCREEN_SHARE,
             AssistantIntent.CONFIRM_ACTION,
-            AssistantIntent.CANCEL_ACTION -> execResult
+            AssistantIntent.CANCEL_ACTION -> execResult.removePrefix("SUCCESS: ")
             AssistantIntent.SEND_EMAIL -> "Email draft open kar diya."
             AssistantIntent.SEARCH_YOUTUBE -> "YouTube par search kar rahi hoon."
             else -> "Ho gaya!"

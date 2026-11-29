@@ -89,7 +89,9 @@ object ToolSafetyGate {
                 "readRecentMessages", "explainMessage", "clearMessageCache",
                 "describeScreen", "analyzeScreenContent", "stopScreenShare",
                 "toggleTorch", "performAccessibilityAction", "clickTextOnScreen",
-                "openNotificationPanel", "openQuickSettings", "confirmPendingAction", "cancelPendingAction"
+                "openNotificationPanel", "openQuickSettings", "confirmPendingAction", "cancelPendingAction",
+                "setAlarm", "setTimer", "toggleDeviceSetting", "controlMedia", "getDeviceStatus",
+                "saveNote", "getNotes", "setReminder", "readScreenText", "accessibilityGesture", "getRecentCalls"
             )
             val callingTools = listOf("searchAndCallContact", "sendSms", "sendWhatsAppMessage", "composeMessage", "sendGmail")
             if (isDirectOrLiveAudioTurn && (toolName in nonDestructiveTools || toolName in callingTools)) {
@@ -253,9 +255,12 @@ object ToolSafetyGate {
                 val isCrossScript = intentTarget != null && effectiveTarget != null &&
                     ((hasDevanagari(intentTarget) && hasLatin(effectiveTarget)) ||
                         (hasLatin(intentTarget) && hasDevanagari(effectiveTarget)))
+                val isPronounFollowUp = com.example.phone.PhoneControlManager.isFollowUpPronoun(intentTarget) ||
+                    com.example.phone.PhoneControlManager.isFollowUpPronoun(effectiveTarget)
 
                 val targetsMatch = intentTarget == null || effectiveTarget == null ||
                     isCrossScript ||
+                    isPronounFollowUp ||
                     effectiveTarget.contains(intentTarget, ignoreCase = true) ||
                     intentTarget.contains(effectiveTarget, ignoreCase = true)
 
@@ -845,6 +850,244 @@ object ToolSafetyGate {
                     confidence = if (isPlay) 0.95f else 0.20f,
                     allowed = isPlay,
                     reason = if (isPlay) "Media playback request verified for '$qArg'." else "Denied: Requires explicit media playback request."
+                )
+            }
+
+            "setAlarm" -> {
+                val matched = matchingIntent(AssistantIntent.SET_ALARM)
+                val isAllowed = matched != null ||
+                    lowerTranscript.contains("alarm") ||
+                    lowerTranscript.contains("अलार्म")
+                ToolDecisionResult(
+                    userTurnId = userTurnId,
+                    transcript = rawTranscript,
+                    toolCallId = toolCallId,
+                    userIntent = if (isAllowed) "SET_ALARM" else semanticResult.intent.name,
+                    requestedTool = toolName,
+                    explicitAction = isAllowed,
+                    target = matched?.target ?: args["hour"]?.jsonPrimitive?.content,
+                    confidence = if (isAllowed) 0.95f else 0.20f,
+                    allowed = isAllowed,
+                    reason = if (isAllowed) "Explicit alarm command verified." else "Denied: Requires explicit alarm command."
+                )
+            }
+
+            "setTimer" -> {
+                val matched = matchingIntent(AssistantIntent.SET_TIMER)
+                val isAllowed = matched != null ||
+                    lowerTranscript.contains("timer") ||
+                    lowerTranscript.contains("टाइमर")
+                ToolDecisionResult(
+                    userTurnId = userTurnId,
+                    transcript = rawTranscript,
+                    toolCallId = toolCallId,
+                    userIntent = if (isAllowed) "SET_TIMER" else semanticResult.intent.name,
+                    requestedTool = toolName,
+                    explicitAction = isAllowed,
+                    target = matched?.target ?: args["seconds"]?.jsonPrimitive?.content,
+                    confidence = if (isAllowed) 0.95f else 0.20f,
+                    allowed = isAllowed,
+                    reason = if (isAllowed) "Explicit timer command verified." else "Denied: Requires explicit timer command."
+                )
+            }
+
+            "toggleDeviceSetting" -> {
+                val matched = matchingIntent(AssistantIntent.TOGGLE_SETTING)
+                val settingArg = args["setting"]?.jsonPrimitive?.content ?: matched?.target
+                val isAllowed = matched != null || (
+                    !settingArg.isNullOrBlank() && listOf(
+                        "dnd", "silent", "bluetooth", "wifi", "hotspot", "autorotate",
+                        "डीएनडी", "साइलेंट", "ब्लूटूथ", "वाईफाई", "हॉटस्पॉट", "रोटेट"
+                    ).any { lowerTranscript.contains(it) }
+                )
+                ToolDecisionResult(
+                    userTurnId = userTurnId,
+                    transcript = rawTranscript,
+                    toolCallId = toolCallId,
+                    userIntent = if (isAllowed) "TOGGLE_SETTING" else semanticResult.intent.name,
+                    requestedTool = toolName,
+                    explicitAction = isAllowed,
+                    target = settingArg,
+                    confidence = if (isAllowed) 0.95f else 0.20f,
+                    allowed = isAllowed,
+                    reason = if (isAllowed) "Explicit device setting toggle verified." else "Denied: Requires explicit setting toggle request."
+                )
+            }
+
+            "controlMedia" -> {
+                val matched = matchingIntent(AssistantIntent.MEDIA_CONTROL)
+                val actionArg = args["action"]?.jsonPrimitive?.content ?: matched?.target
+                val isAllowed = matched != null || (
+                    !actionArg.isNullOrBlank() && listOf(
+                        "pause", "resume", "next", "previous", "stop", "play",
+                        "पॉज़", "रोको", "अगला", "पिछला", "बंद", "चलाओ"
+                    ).any { lowerTranscript.contains(it) }
+                )
+                ToolDecisionResult(
+                    userTurnId = userTurnId,
+                    transcript = rawTranscript,
+                    toolCallId = toolCallId,
+                    userIntent = if (isAllowed) "MEDIA_CONTROL" else semanticResult.intent.name,
+                    requestedTool = toolName,
+                    explicitAction = isAllowed,
+                    target = actionArg,
+                    confidence = if (isAllowed) 0.95f else 0.20f,
+                    allowed = isAllowed,
+                    reason = if (isAllowed) "Explicit media playback control verified." else "Denied: Requires explicit media control command."
+                )
+            }
+
+            "getDeviceStatus" -> {
+                val matched = matchingIntent(AssistantIntent.DEVICE_STATUS)
+                val isAllowed = matched != null || listOf(
+                    "battery", "storage", "network", "device status", "phone status",
+                    "बैटरी", "स्टोरेज", "नेटवर्क", "स्टेटस"
+                ).any { lowerTranscript.contains(it) }
+                ToolDecisionResult(
+                    userTurnId = userTurnId,
+                    transcript = rawTranscript,
+                    toolCallId = toolCallId,
+                    userIntent = if (isAllowed) "DEVICE_STATUS" else semanticResult.intent.name,
+                    requestedTool = toolName,
+                    explicitAction = isAllowed,
+                    target = args["type"]?.jsonPrimitive?.content ?: matched?.target ?: "all",
+                    confidence = if (isAllowed) 0.95f else 0.20f,
+                    allowed = isAllowed,
+                    reason = if (isAllowed) "Device status inquiry verified." else "Denied: Requires device status query."
+                )
+            }
+
+            "saveNote" -> {
+                val matched = matchingIntent(AssistantIntent.SAVE_NOTE)
+                val contentArg = args["content"]?.jsonPrimitive?.content ?: matched?.target
+                val isAllowed = !contentArg.isNullOrBlank() && (
+                    matched != null || lowerTranscript.contains("note") || lowerTranscript.contains("नोट")
+                    )
+                ToolDecisionResult(
+                    userTurnId = userTurnId,
+                    transcript = rawTranscript,
+                    toolCallId = toolCallId,
+                    userIntent = if (isAllowed) "SAVE_NOTE" else semanticResult.intent.name,
+                    requestedTool = toolName,
+                    explicitAction = isAllowed,
+                    target = contentArg,
+                    confidence = if (isAllowed) 0.95f else 0.20f,
+                    allowed = isAllowed,
+                    reason = if (isAllowed) "Explicit note saving request verified." else "Denied: Requires explicit note save command."
+                )
+            }
+
+            "getNotes" -> {
+                val matched = matchingIntent(AssistantIntent.GET_NOTES)
+                val isAllowed = matched != null ||
+                    lowerTranscript.contains("notes") ||
+                    lowerTranscript.contains("note") ||
+                    lowerTranscript.contains("नोट्स") ||
+                    lowerTranscript.contains("नोट")
+                ToolDecisionResult(
+                    userTurnId = userTurnId,
+                    transcript = rawTranscript,
+                    toolCallId = toolCallId,
+                    userIntent = if (isAllowed) "GET_NOTES" else semanticResult.intent.name,
+                    requestedTool = toolName,
+                    explicitAction = isAllowed,
+                    target = args["query"]?.jsonPrimitive?.content ?: matched?.target,
+                    confidence = if (isAllowed) 0.95f else 0.20f,
+                    allowed = isAllowed,
+                    reason = if (isAllowed) "Explicit notes retrieval request verified." else "Denied: Requires explicit notes lookup command."
+                )
+            }
+
+            "setReminder" -> {
+                val matched = matchingIntent(AssistantIntent.SET_REMINDER)
+                val titleArg = args["title"]?.jsonPrimitive?.content ?: matched?.target
+                val isAllowed = !titleArg.isNullOrBlank() && (
+                    matched != null ||
+                        lowerTranscript.contains("remind") ||
+                        lowerTranscript.contains("reminder") ||
+                        lowerTranscript.contains("yaad") ||
+                        lowerTranscript.contains("रिमाइंडर") ||
+                        lowerTranscript.contains("याद")
+                    )
+                ToolDecisionResult(
+                    userTurnId = userTurnId,
+                    transcript = rawTranscript,
+                    toolCallId = toolCallId,
+                    userIntent = if (isAllowed) "SET_REMINDER" else semanticResult.intent.name,
+                    requestedTool = toolName,
+                    explicitAction = isAllowed,
+                    target = titleArg,
+                    confidence = if (isAllowed) 0.95f else 0.20f,
+                    allowed = isAllowed,
+                    reason = if (isAllowed) "Explicit reminder request verified." else "Denied: Requires explicit reminder command."
+                )
+            }
+
+            "readScreenText" -> {
+                val isAllowed = matchingIntent(AssistantIntent.READ_SCREEN_TEXT) != null ||
+                    matchingIntent(AssistantIntent.DESCRIBE_SCREEN) != null ||
+                    lowerTranscript.contains("screen") ||
+                    lowerTranscript.contains("स्क्रीन")
+                ToolDecisionResult(
+                    userTurnId = userTurnId,
+                    transcript = rawTranscript,
+                    toolCallId = toolCallId,
+                    userIntent = if (isAllowed) "READ_SCREEN_TEXT" else semanticResult.intent.name,
+                    requestedTool = toolName,
+                    explicitAction = isAllowed,
+                    target = "screen_text",
+                    confidence = if (isAllowed) 0.96f else 0.20f,
+                    allowed = isAllowed,
+                    reason = if (isAllowed) "Accessibility screen text reading verified." else "Denied: Requires explicit read screen text request."
+                )
+            }
+
+            "accessibilityGesture" -> {
+                val matched = matchingIntent(AssistantIntent.ACCESSIBILITY_GESTURE)
+                val actionArg = args["action"]?.jsonPrimitive?.content ?: matched?.target
+                val confirmedArg = args["confirmed"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() ?: false
+                val isSendTapDenied = actionArg.equals("tap_send", ignoreCase = true) && !confirmedArg
+                val isAllowed = !isSendTapDenied && (
+                    matched != null ||
+                        matchingIntent(AssistantIntent.DEVICE_CONTROL)?.target == "accessibility_nav" ||
+                        listOf("scroll", "back", "home", "recent", "स्क्रॉल", "पीछे", "वापस", "होम", "रीसेंट")
+                            .any { lowerTranscript.contains(it) }
+                    )
+                ToolDecisionResult(
+                    userTurnId = userTurnId,
+                    transcript = rawTranscript,
+                    toolCallId = toolCallId,
+                    userIntent = if (isAllowed) "ACCESSIBILITY_GESTURE" else semanticResult.intent.name,
+                    requestedTool = toolName,
+                    explicitAction = isAllowed,
+                    target = actionArg,
+                    confidence = if (isAllowed) 0.95f else 0.20f,
+                    allowed = isAllowed,
+                    reason = when {
+                        isSendTapDenied -> "Denied: Send button tap requires explicit user confirmation (confirmed=true)."
+                        isAllowed -> "Explicit accessibility navigation gesture verified."
+                        else -> "Denied: Requires explicit navigation or scroll command."
+                    }
+                )
+            }
+
+            "getRecentCalls" -> {
+                val matched = matchingIntent(AssistantIntent.RECENT_CALLS)
+                val isAllowed = matched != null || listOf(
+                    "recent call", "call log", "call history", "missed call", "last call",
+                    "मिस्ड कॉल", "कॉल हिस्ट्री", "कॉल लॉग", "आखिरी कॉल", "किसने कॉल"
+                ).any { lowerTranscript.contains(it) }
+                ToolDecisionResult(
+                    userTurnId = userTurnId,
+                    transcript = rawTranscript,
+                    toolCallId = toolCallId,
+                    userIntent = if (isAllowed) "RECENT_CALLS" else semanticResult.intent.name,
+                    requestedTool = toolName,
+                    explicitAction = isAllowed,
+                    target = args["filter"]?.jsonPrimitive?.content ?: matched?.target ?: "all",
+                    confidence = if (isAllowed) 0.96f else 0.20f,
+                    allowed = isAllowed,
+                    reason = if (isAllowed) "Explicit call log inquiry verified." else "Denied: Requires explicit call history request."
                 )
             }
 

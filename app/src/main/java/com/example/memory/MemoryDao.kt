@@ -35,4 +35,33 @@ interface MemoryDao {
 
     @Query("DELETE FROM user_memories WHERE `key` = :key")
     suspend fun deleteMemory(key: String)
+
+    // Notes
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertNote(note: NoteEntity): Long
+
+    @Query("SELECT * FROM notes ORDER BY createdAt DESC")
+    suspend fun getAllNotes(): List<NoteEntity>
+
+    @Query("SELECT * FROM notes ORDER BY createdAt DESC")
+    fun observeAllNotes(): Flow<List<NoteEntity>>
+
+    @Query("SELECT * FROM notes WHERE content LIKE '%' || :query || '%' ORDER BY createdAt DESC")
+    suspend fun searchNotes(query: String): List<NoteEntity>
+
+    @Query("DELETE FROM notes WHERE id = :id")
+    suspend fun deleteNote(id: Long)
+
+    // Reminders
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertReminder(reminder: ReminderEntity): Long
+
+    @Query("SELECT * FROM reminders WHERE triggerAtMillis >= :fromMillis AND isCompleted = 0 ORDER BY triggerAtMillis ASC")
+    suspend fun getUpcomingReminders(fromMillis: Long): List<ReminderEntity>
+
+    @Query("SELECT * FROM reminders ORDER BY triggerAtMillis ASC")
+    fun observeAllReminders(): Flow<List<ReminderEntity>>
+
+    @Query("UPDATE reminders SET isCompleted = 1 WHERE id = :id")
+    suspend fun markReminderCompleted(id: Long)
 }

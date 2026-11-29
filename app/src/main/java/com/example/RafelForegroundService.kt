@@ -30,6 +30,7 @@ import com.example.voice.RafelVoiceState
 import com.example.voice.UserTurnManager
 import com.example.voice.VoiceActivityDetector
 import com.example.voice.VoiceConfig
+import com.example.voice.WakeWordDetector
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -62,6 +63,7 @@ class RafelForegroundService : Service() {
     private lateinit var floatingOverlayManager: FloatingOverlayManager
     lateinit var proactiveManager: ProactiveConversationManager
         private set
+    private var wakeWordDetector: WakeWordDetector? = null
 
     lateinit var aiBackendManager: AiBackendManager
         private set
@@ -387,6 +389,9 @@ class RafelForegroundService : Service() {
 
         // Start subsystems
         floatingOverlayManager = FloatingOverlayManager(this)
+        wakeWordDetector = WakeWordDetector(this) { matchedPhrase ->
+            onWakeWordTriggered(matchedPhrase)
+        }
 
         val micStarted = micManager.start()
         if (micStarted) {
@@ -414,6 +419,7 @@ class RafelForegroundService : Service() {
             proactiveManager.onVoiceSessionEnded()
             updateVoiceState(RafelVoiceState.ERROR)
         }
+        updateWakeWordStandbyState()
     }
 
     private fun isVoiceSessionReadyForProactive(): Boolean {
@@ -630,10 +636,48 @@ class RafelForegroundService : Service() {
                 )
             }
         }
+        updateWakeWordStandbyState()
     }
 
     fun toggleMicMuted() {
         setMicMuted(!_isMicMuted.value)
+    }
+
+    fun setWakeWordModeEnabled(enabled: Boolean) {
+        VoiceConfig.setWakeWordEnabled(this, enabled)
+        updateWakeWordStandbyState()
+    }
+
+    fun updateWakeWordStandbyState() {
+        val detector = wakeWordDetector ?: return
+        val shouldStandby = VoiceConfig.isWakeWordEnabled(this) && _isMicMuted.value
+        if (shouldStandby) {
+            detector.startStandbyListening()
+        } else {
+            detector.stopStandbyListening()
+        }
+    }
+
+    fun handleWakeWordTranscriptTrigger(transcript: String): Boolean {
+        if (!VoiceConfig.isWakeWordEnabled(this)) return false
+        if (!WakeWordDetector.matchesWakeWord(transcript)) return false
+        onWakeWordTriggered(transcript)
+        return true
+    }
+
+    private fun onWakeWordTriggered(matchedPhrase: String) {
+        RafelLogger.logDiagnostic("Wake word triggered: '$matchedPhrase'")
+        wakeWordDetector?.stopStandbyListening()
+        wakeWordDetector?.playReadyChime()
+        if (_isMicMuted.value) {
+            setMicMuted(false)
+        }
+        if (::micManager.isInitialized && !micManager.isRunning()) {
+            micManager.start()
+        }
+        if (::liveSessionManager.isInitialized && !liveSessionManager.isConnected() && aiBackendManager.isGeminiActive()) {
+            liveSessionManager.startSession()
+        }
     }
 
     fun showFloatingOverlay() {
@@ -691,6 +735,8 @@ class RafelForegroundService : Service() {
         if (::floatingOverlayManager.isInitialized) {
             floatingOverlayManager.destroy()
         }
+        wakeWordDetector?.destroy()
+        wakeWordDetector = null
         if (::micManager.isInitialized) {
             micManager.stop()
         }

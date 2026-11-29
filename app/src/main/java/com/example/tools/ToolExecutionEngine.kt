@@ -2,18 +2,23 @@ package com.example.tools
 
 import android.content.Context
 import com.example.BuildConfig
+import com.example.accessibility.RafelAccessibilityService
 import com.example.phone.PhoneControlManager
 import com.example.screen.ScreenCaptureManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 
 class ToolExecutionEngine(private val context: Context) {
 
     val phoneControl = PhoneControlManager(context)
     val appLauncher = AppLauncherTool(context)
     val messagingHub = com.example.messaging.MessagingHub(context)
+    val reminderScheduler = ReminderScheduler(context)
 
     suspend fun execute(
         name: String,
@@ -188,6 +193,69 @@ class ToolExecutionEngine(private val context: Context) {
                     } catch (e: Exception) {
                         "Torch unavailable: ${e.message}"
                     }
+                }
+                "setAlarm" -> {
+                    val hour = args["hour"]?.jsonPrimitive?.intOrNull
+                        ?: return@withContext "Error: Missing alarm hour (0-23)"
+                    val minute = args["minute"]?.jsonPrimitive?.intOrNull ?: 0
+                    val label = args["label"]?.jsonPrimitive?.content
+                    val days = args["days"]?.jsonArray?.mapNotNull { it.jsonPrimitive.intOrNull }
+                    phoneControl.setAlarm(hour, minute, label, days)
+                }
+                "setTimer" -> {
+                    val seconds = args["seconds"]?.jsonPrimitive?.intOrNull
+                        ?: return@withContext "Error: Missing timer duration in seconds"
+                    val label = args["label"]?.jsonPrimitive?.content
+                    phoneControl.setTimer(seconds, label)
+                }
+                "toggleDeviceSetting" -> {
+                    val setting = args["setting"]?.jsonPrimitive?.content
+                        ?: return@withContext "Error: Missing setting name"
+                    val state = args["state"]?.jsonPrimitive?.content ?: "on"
+                    phoneControl.toggleDeviceSetting(setting, state)
+                }
+                "controlMedia" -> {
+                    val action = args["action"]?.jsonPrimitive?.content
+                        ?: return@withContext "Error: Missing media control action"
+                    phoneControl.controlMedia(action)
+                }
+                "getDeviceStatus" -> {
+                    val type = args["type"]?.jsonPrimitive?.content ?: "all"
+                    phoneControl.getDeviceStatus(type)
+                }
+                "saveNote" -> {
+                    val content = args["content"]?.jsonPrimitive?.content
+                        ?: return@withContext "Error: Missing note content"
+                    reminderScheduler.saveNote(content)
+                }
+                "getNotes" -> {
+                    val query = args["query"]?.jsonPrimitive?.content
+                    reminderScheduler.getNotes(query)
+                }
+                "setReminder" -> {
+                    val title = args["title"]?.jsonPrimitive?.content
+                        ?: return@withContext "Error: Missing reminder title"
+                    val triggerAtMillis = args["triggerAtMillis"]?.jsonPrimitive?.longOrNull
+                    val delayMinutes = args["delayMinutes"]?.jsonPrimitive?.intOrNull
+                    reminderScheduler.scheduleReminder(title, triggerAtMillis, delayMinutes)
+                }
+                "readScreenText" -> {
+                    phoneControl.readScreenText()
+                }
+                "accessibilityGesture" -> {
+                    val action = args["action"]?.jsonPrimitive?.content
+                        ?: return@withContext "Error: Missing accessibility gesture action"
+                    if (action.equals("tap_send", ignoreCase = true)) {
+                        val confirmed = args["confirmed"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() ?: false
+                        RafelAccessibilityService.tapSendButtonIfConfirmed(confirmed)
+                    } else {
+                        phoneControl.accessibilityGesture(action)
+                    }
+                }
+                "getRecentCalls" -> {
+                    val filter = args["filter"]?.jsonPrimitive?.content ?: "all"
+                    val limit = args["limit"]?.jsonPrimitive?.intOrNull ?: 5
+                    phoneControl.getRecentCalls(filter, limit)
                 }
                 else -> "Error: Tool $name not found."
             }

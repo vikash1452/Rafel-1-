@@ -20,3 +20,19 @@ data class UserMemoryEntity(
     val category: String = "general",
     val updatedAt: Long = System.currentTimeMillis()
 )
+
+@Entity(tableName = "notes")
+data class NoteEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val content: String,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "reminders")
+data class ReminderEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val triggerAtMillis: Long,
+    val isCompleted: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
+)

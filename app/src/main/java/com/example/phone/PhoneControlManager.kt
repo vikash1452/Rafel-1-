@@ -1,21 +1,33 @@
 package com.example.phone
 
 import android.Manifest
+import android.app.NotificationManager
+import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.location.Address
 import android.location.Geocoder
 import android.location.Location
 import android.location.LocationManager
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
+import android.os.Environment
+import android.os.StatFs
+import android.provider.AlarmClock
+import android.provider.CallLog
 import android.provider.CalendarContract
 import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.Settings
 import android.telephony.SmsManager
+import android.telephony.TelephonyManager
+import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import com.example.accessibility.RafelAccessibilityService
 import com.example.screen.ScreenCaptureManager
@@ -25,6 +37,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 data class PendingAction(
@@ -42,6 +56,36 @@ class PhoneControlManager(private val context: Context) {
     companion object {
         private val _pendingAction = MutableStateFlow<PendingAction?>(null)
         val pendingActionFlow: StateFlow<PendingAction?> = _pendingAction.asStateFlow()
+
+        @Volatile
+        var lastActiveContactName: String? = null
+
+        private val FOLLOW_UP_PRONOUNS = setOf(
+            "usi", "usi ko", "usiko", "usko", "usse", "unka", "unhe", "unse",
+            "him", "her", "them", "that person", "same person", "same contact", "last",
+            "उसी", "उसी को", "उसको", "उससे", "उन्हें", "उनको", "उनसे"
+        )
+
+        fun isFollowUpPronoun(query: String?): Boolean {
+            val clean = query?.trim()?.lowercase(Locale.ROOT)?.replace(Regex("\\s+"), " ") ?: return false
+            return clean in FOLLOW_UP_PRONOUNS
+        }
+
+        fun resolveFollowUpContact(rawQuery: String): String {
+            val trimmed = rawQuery.trim()
+            return if (isFollowUpPronoun(trimmed)) {
+                lastActiveContactName ?: trimmed
+            } else {
+                trimmed
+            }
+        }
+
+        fun updateLastActiveContact(contactName: String?) {
+            val clean = contactName?.trim().orEmpty()
+            if (clean.isNotBlank() && !isFollowUpPronoun(clean)) {
+                lastActiveContactName = clean
+            }
+        }
 
         fun setPendingAction(action: PendingAction?) {
             _pendingAction.value = action
@@ -86,15 +130,19 @@ class PhoneControlManager(private val context: Context) {
         simSlot: Int? = null,
         confirmed: Boolean = false
     ): String = withContext(Dispatchers.IO) {
-        android.util.Log.i("RAFEL_CALL_TRACE", "Stage 1 & 2: requestCallContact invoked for query length=${contactName.length}")
+        val resolvedName = resolveFollowUpContact(contactName)
+        if (isFollowUpPronoun(resolvedName)) {
+            return@withContext "NOT_FOUND: Kaunse contact ko call karna hai? Pehle kisi ka naam batao."
+        }
+        android.util.Log.i("RAFEL_CALL_TRACE", "Stage 1 & 2: requestCallContact invoked for query length=${resolvedName.length}")
         val hasContactsPermission = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.READ_CONTACTS
         ) == PackageManager.PERMISSION_GRANTED
         android.util.Log.i("RAFEL_CALL_TRACE", "Stage 4: READ_CONTACTS permission granted = $hasContactsPermission")
 
-        val isRawNumber = contactName.replace(Regex("[^0-9+]"), "").length >= 3 &&
-                contactName.matches(Regex("^[0-9+\\-*#\\s()]+$"))
+        val isRawNumber = resolvedName.replace(Regex("[^0-9+]"), "").length >= 3 &&
+                resolvedName.matches(Regex("^[0-9+\\-*#\\s()]+$"))
 
         if (!hasContactsPermission && !isRawNumber) {
             android.util.Log.w("RAFEL_CALL_TRACE", "Stage 4 failed: READ_CONTACTS permission missing and query is not a raw number.")
@@ -102,27 +150,28 @@ class PhoneControlManager(private val context: Context) {
         }
 
         val matches = if (isRawNumber) {
-            listOf(Pair(contactName.trim(), contactName.replace(Regex("[^0-9+]"), "")))
+            listOf(Pair(resolvedName.trim(), resolvedName.replace(Regex("[^0-9+]"), "")))
         } else {
-            findContacts(contactName)
+            findContacts(resolvedName)
         }
 
         android.util.Log.i("RAFEL_CALL_TRACE", "Stage 3: Contact lookup results count=${matches.size}, isRawNumber=$isRawNumber")
 
         if (matches.isEmpty()) {
             android.util.Log.w("RAFEL_CALL_TRACE", "Stage 3 failed: No contact found matching query.")
-            return@withContext "NOT_FOUND: No contact found matching '$contactName'. Please check the name or spelling."
+            return@withContext "NOT_FOUND: No contact found matching '$resolvedName'. Please check the name or spelling."
         }
 
         if (matches.size > 1 && !isRawNumber) {
             val summary = matches.take(3).joinToString("; ") { "${it.first}" }
             android.util.Log.i("RAFEL_CALL_TRACE", "Stage 3 ambiguous: Found ${matches.size} matching contacts.")
-            return@withContext "AMBIGUOUS: Found ${matches.size} matching contacts for '$contactName': $summary. Which one would you like to call?"
+            return@withContext "AMBIGUOUS: Found ${matches.size} matching contacts for '$resolvedName': $summary. Which one would you like to call?"
         }
 
         val target = matches.first()
         val displayName = target.first
         val phoneNumber = target.second
+        updateLastActiveContact(displayName)
 
         val prefs = context.getSharedPreferences("RafelPrefs", Context.MODE_PRIVATE)
         val directCallingEnabled = prefs.getBoolean("direct_calling_enabled", false)
@@ -233,36 +282,41 @@ class PhoneControlManager(private val context: Context) {
         message: String,
         confirmed: Boolean = false
     ): String = withContext(Dispatchers.IO) {
+        val resolvedName = resolveFollowUpContact(contactName)
+        if (isFollowUpPronoun(resolvedName)) {
+            return@withContext "NOT_FOUND: Kaunse contact ko SMS bhejna hai? Pehle kisi ka naam batao."
+        }
         val hasContactsPermission = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.READ_CONTACTS
         ) == PackageManager.PERMISSION_GRANTED
 
-        val isRawNumber = contactName.replace(Regex("[^0-9+]"), "").length >= 3 &&
-                contactName.matches(Regex("^[0-9+\\-*#\\s()]+$"))
+        val isRawNumber = resolvedName.replace(Regex("[^0-9+]"), "").length >= 3 &&
+                resolvedName.matches(Regex("^[0-9+\\-*#\\s()]+$"))
 
         if (!hasContactsPermission && !isRawNumber) {
-            return@withContext "PERMISSION_DENIED: READ_CONTACTS permission is required to find '$contactName'. Please grant Contacts permission in Settings."
+            return@withContext "PERMISSION_DENIED: READ_CONTACTS permission is required to find '$resolvedName'. Please grant Contacts permission in Settings."
         }
 
         val matches = if (isRawNumber) {
-            listOf(Pair(contactName.trim(), contactName.replace(Regex("[^0-9+]"), "")))
+            listOf(Pair(resolvedName.trim(), resolvedName.replace(Regex("[^0-9+]"), "")))
         } else {
-            findContacts(contactName)
+            findContacts(resolvedName)
         }
 
         if (matches.isEmpty()) {
-            return@withContext "NOT_FOUND: Could not find a contact matching '$contactName' to send SMS."
+            return@withContext "NOT_FOUND: Could not find a contact matching '$resolvedName' to send SMS."
         }
 
         if (matches.size > 1 && !isRawNumber) {
             val summary = matches.take(3).joinToString("; ") { "${it.first} (${it.second})" }
-            return@withContext "AMBIGUOUS: Found ${matches.size} contacts for '$contactName': $summary. Which one should I message?"
+            return@withContext "AMBIGUOUS: Found ${matches.size} contacts for '$resolvedName': $summary. Which one should I message?"
         }
 
         val target = matches.first()
         val displayName = target.first
         val phoneNumber = target.second
+        updateLastActiveContact(displayName)
 
         val hasSmsPermission = ContextCompat.checkSelfPermission(
             context,
@@ -327,6 +381,10 @@ class PhoneControlManager(private val context: Context) {
      * - Reports truthful result (chat opened, user taps send)
      */
     suspend fun openWhatsAppChat(contactName: String, message: String): String = withContext(Dispatchers.IO) {
+        val resolvedName = resolveFollowUpContact(contactName)
+        if (isFollowUpPronoun(resolvedName)) {
+            return@withContext "NOT_FOUND: Kaunse contact ko WhatsApp message karna hai? Pehle kisi ka naam batao."
+        }
         val pm = context.packageManager
         val isStandardInstalled = try {
             pm.getPackageInfo("com.whatsapp", 0)
@@ -342,8 +400,8 @@ class PhoneControlManager(private val context: Context) {
             return@withContext "NOT_INSTALLED: WhatsApp is not installed on this device. Please install WhatsApp from the Google Play Store."
         }
 
-        val isRawNumber = contactName.replace(Regex("[^0-9+]"), "").length >= 3 &&
-                contactName.matches(Regex("^[0-9+\\-*#\\s()]+$"))
+        val isRawNumber = resolvedName.replace(Regex("[^0-9+]"), "").length >= 3 &&
+                resolvedName.matches(Regex("^[0-9+\\-*#\\s()]+$"))
 
         if (!isRawNumber) {
             val hasContactsPermission = ContextCompat.checkSelfPermission(
@@ -351,28 +409,29 @@ class PhoneControlManager(private val context: Context) {
                 Manifest.permission.READ_CONTACTS
             ) == PackageManager.PERMISSION_GRANTED
             if (!hasContactsPermission) {
-                return@withContext "PERMISSION_DENIED: READ_CONTACTS permission is required to find '$contactName'. Please grant Contacts permission in Settings."
+                return@withContext "PERMISSION_DENIED: READ_CONTACTS permission is required to find '$resolvedName'. Please grant Contacts permission in Settings."
             }
         }
 
         val matches = if (isRawNumber) {
-            listOf(Pair(contactName.trim(), contactName.replace(Regex("[^0-9+]"), "")))
+            listOf(Pair(resolvedName.trim(), resolvedName.replace(Regex("[^0-9+]"), "")))
         } else {
-            findContacts(contactName)
+            findContacts(resolvedName)
         }
 
         if (matches.isEmpty()) {
-            return@withContext "NOT_FOUND: Could not find a contact matching '$contactName' to open WhatsApp."
+            return@withContext "NOT_FOUND: Could not find a contact matching '$resolvedName' to open WhatsApp."
         }
 
         if (matches.size > 1 && !isRawNumber) {
             val summary = matches.take(3).joinToString("; ") { "${it.first} (${it.second})" }
-            return@withContext "AMBIGUOUS: Multiple contacts found for '$contactName': $summary. Please specify which contact you want to message."
+            return@withContext "AMBIGUOUS: Multiple contacts found for '$resolvedName': $summary. Please specify which contact you want to message."
         }
 
         val target = matches.first()
         val displayName = target.first
         val phoneNumber = target.second
+        updateLastActiveContact(displayName)
         val cleanNumber = phoneNumber.replace(Regex("[^0-9+]"), "")
 
         val targetPackage = if (isStandardInstalled) "com.whatsapp" else "com.whatsapp.w4b"
@@ -763,6 +822,7 @@ class PhoneControlManager(private val context: Context) {
                 val success = service.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
                 if (success) "Opened quick settings." else "Failed to open quick settings."
             }
+            "scroll_up", "scroll_down" -> RafelAccessibilityService.performNavigationOrScroll(actionType)
             else -> "Unknown accessibility action '$actionType'."
         }
     }
@@ -881,6 +941,462 @@ class PhoneControlManager(private val context: Context) {
             }
         } catch (_: Exception) {
             searchYouTube(query)
+        }
+    }
+
+    /**
+     * Capability 1A: Set an alarm using Android AlarmClock provider.
+     */
+    fun setAlarm(
+        hour: Int,
+        minute: Int,
+        label: String? = null,
+        days: List<Int>? = null
+    ): String {
+        val safeHour = hour.coerceIn(0, 23)
+        val safeMinute = minute.coerceIn(0, 59)
+        return try {
+            val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+                putExtra(AlarmClock.EXTRA_HOUR, safeHour)
+                putExtra(AlarmClock.EXTRA_MINUTES, safeMinute)
+                putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+                if (!label.isNullOrBlank()) {
+                    putExtra(AlarmClock.EXTRA_MESSAGE, label.trim())
+                }
+                if (!days.isNullOrEmpty()) {
+                    putIntegerArrayListExtra(AlarmClock.EXTRA_DAYS, ArrayList(days))
+                }
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            val timeStr = String.format(Locale.US, "%02d:%02d", safeHour, safeMinute)
+            val labelSuffix = if (!label.isNullOrBlank()) " for '${label.trim()}'" else ""
+            "SUCCESS: Alarm set for $timeStr$labelSuffix."
+        } catch (e: android.content.ActivityNotFoundException) {
+            "ERROR: No Clock app found on device to set alarm."
+        } catch (e: Exception) {
+            "ERROR: Unable to set alarm: ${e.message}"
+        }
+    }
+
+    /**
+     * Capability 1B: Set a countdown timer using Android AlarmClock provider.
+     */
+    fun setTimer(seconds: Int, label: String? = null): String {
+        val safeSeconds = seconds.coerceAtLeast(1)
+        return try {
+            val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+                putExtra(AlarmClock.EXTRA_LENGTH, safeSeconds)
+                putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+                if (!label.isNullOrBlank()) {
+                    putExtra(AlarmClock.EXTRA_MESSAGE, label.trim())
+                }
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            val durationLabel = if (safeSeconds >= 60 && safeSeconds % 60 == 0) {
+                "${safeSeconds / 60} minute(s)"
+            } else {
+                "$safeSeconds second(s)"
+            }
+            val labelSuffix = if (!label.isNullOrBlank()) " (${label.trim()})" else ""
+            "SUCCESS: Timer started for $durationLabel$labelSuffix."
+        } catch (e: android.content.ActivityNotFoundException) {
+            "ERROR: No Clock app found on device to set timer."
+        } catch (e: Exception) {
+            "ERROR: Unable to set timer: ${e.message}"
+        }
+    }
+
+    /**
+     * Capability 2A: Toggle or open core device settings (dnd, silent, bluetooth, wifi, hotspot, autorotate).
+     */
+    fun toggleDeviceSetting(setting: String, state: String): String {
+        val normSetting = setting.lowercase(Locale.ROOT).trim()
+        val normState = state.lowercase(Locale.ROOT).trim()
+        val enable = normState in listOf("on", "enable", "enabled", "true", "start", "chalu")
+
+        return when (normSetting) {
+            "dnd", "do_not_disturb", "do not disturb" -> {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                if (nm == null) {
+                    openSystemSettings("notification")
+                    return "Opened Notification settings."
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !nm.isNotificationPolicyAccessGranted) {
+                    return try {
+                        val intent = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(intent)
+                        "PERMISSION_REQUIRED: Opened Do Not Disturb access settings. Please allow Rafel to toggle DND."
+                    } catch (e: Exception) {
+                        openSystemSettings("sound")
+                        "Opened Sound settings to manage Do Not Disturb."
+                    }
+                }
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        nm.setInterruptionFilter(
+                            if (enable) NotificationManager.INTERRUPTION_FILTER_PRIORITY
+                            else NotificationManager.INTERRUPTION_FILTER_ALL
+                        )
+                    }
+                    "SUCCESS: Do Not Disturb turned ${if (enable) "ON" else "OFF"}."
+                } catch (e: Exception) {
+                    "ERROR: Could not change Do Not Disturb mode: ${e.message}"
+                }
+            }
+
+            "silent", "ring", "ringer" -> {
+                val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                    ?: return "ERROR: Audio service unavailable."
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && nm != null && !nm.isNotificationPolicyAccessGranted && enable) {
+                    return try {
+                        audioManager.ringerMode = AudioManager.RINGER_MODE_VIBRATE
+                        "SUCCESS: Phone switched to Vibrate mode (grant DND access for full Silent)."
+                    } catch (_: Exception) {
+                        val intent = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(intent)
+                        "PERMISSION_REQUIRED: Opened DND access settings so Rafel can enable Silent mode."
+                    }
+                }
+                try {
+                    audioManager.ringerMode = if (enable) AudioManager.RINGER_MODE_SILENT else AudioManager.RINGER_MODE_NORMAL
+                    "SUCCESS: Phone ringer set to ${if (enable) "Silent" else "Normal"} mode."
+                } catch (se: SecurityException) {
+                    openSystemSettings("sound")
+                    "Opened Sound settings to change ringer mode."
+                }
+            }
+
+            "bluetooth", "bt" -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    openSystemSettings("bluetooth")
+                    "SUCCESS: Opened Bluetooth settings so you can turn Bluetooth ${if (enable) "ON" else "OFF"}."
+                } else {
+                    val hasBtPerm = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+                    val btManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+                    @Suppress("DEPRECATION")
+                    val adapter = btManager?.adapter
+                    if (hasBtPerm && adapter != null) {
+                        try {
+                            @Suppress("DEPRECATION", "MissingPermission")
+                            val ok = if (enable) adapter.enable() else adapter.disable()
+                            if (ok) {
+                                "SUCCESS: Bluetooth turned ${if (enable) "ON" else "OFF"}."
+                            } else {
+                                openSystemSettings("bluetooth")
+                                "Opened Bluetooth settings."
+                            }
+                        } catch (_: Exception) {
+                            openSystemSettings("bluetooth")
+                            "Opened Bluetooth settings."
+                        }
+                    } else {
+                        openSystemSettings("bluetooth")
+                        "Opened Bluetooth settings."
+                    }
+                }
+            }
+
+            "wifi", "wi-fi" -> {
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val panelIntent = Intent(Settings.Panel.ACTION_WIFI).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        if (panelIntent.resolveActivity(context.packageManager) != null) {
+                            context.startActivity(panelIntent)
+                            return "SUCCESS: Opened Wi-Fi quick control panel."
+                        }
+                    }
+                } catch (_: Exception) {}
+                openSystemSettings("wifi")
+            }
+
+            "hotspot", "tethering" -> {
+                try {
+                    val tetherIntent = Intent(Intent.ACTION_MAIN).apply {
+                        setClassName("com.android.settings", "com.android.settings.TetherSettings")
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    if (tetherIntent.resolveActivity(context.packageManager) != null) {
+                        context.startActivity(tetherIntent)
+                        return "SUCCESS: Opened Hotspot & Tethering settings."
+                    }
+                } catch (_: Exception) {}
+                try {
+                    val wirelessIntent = Intent(Settings.ACTION_WIRELESS_SETTINGS).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(wirelessIntent)
+                    "SUCCESS: Opened Network & Hotspot settings."
+                } catch (e: Exception) {
+                    openSystemSettings("main")
+                }
+            }
+
+            "autorotate", "auto_rotate", "auto-rotate", "rotate", "rotation" -> {
+                try {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.System.canWrite(context)) {
+                        Settings.System.putInt(
+                            context.contentResolver,
+                            Settings.System.ACCELEROMETER_ROTATION,
+                            if (enable) 1 else 0
+                        )
+                        "SUCCESS: Auto-rotate turned ${if (enable) "ON" else "OFF"}."
+                    } else {
+                        openSystemSettings("display")
+                        "Opened Display settings to change Auto-rotate (Modify System Settings permission not granted)."
+                    }
+                } catch (e: Exception) {
+                    openSystemSettings("display")
+                    "Opened Display settings to change Auto-rotate."
+                }
+            }
+
+            else -> openSystemSettings(normSetting)
+        }
+    }
+
+    /**
+     * Capability 2B: Control active media playback via standard Media KeyEvents.
+     */
+    fun controlMedia(action: String): String {
+        val norm = action.lowercase(Locale.ROOT).trim()
+        val keyCode = when (norm) {
+            "pause", "play", "resume", "play_pause", "toggle" -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+            "next", "skip", "forward" -> KeyEvent.KEYCODE_MEDIA_NEXT
+            "previous", "prev", "back" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            "stop" -> KeyEvent.KEYCODE_MEDIA_STOP
+            else -> return "ERROR: Unknown media action '$action'. Use pause, play, resume, next, previous, or stop."
+        }
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            ?: return "ERROR: Audio service unavailable."
+
+        return try {
+            val downEvent = KeyEvent(KeyEvent.ACTION_DOWN, keyCode)
+            val upEvent = KeyEvent(KeyEvent.ACTION_UP, keyCode)
+            audioManager.dispatchMediaKeyEvent(downEvent)
+            audioManager.dispatchMediaKeyEvent(upEvent)
+            when (norm) {
+                "pause" -> "SUCCESS: Paused media playback."
+                "play", "resume" -> "SUCCESS: Resumed media playback."
+                "next", "skip", "forward" -> "SUCCESS: Skipped to next track."
+                "previous", "prev", "back" -> "SUCCESS: Returned to previous track."
+                "stop" -> "SUCCESS: Stopped media playback."
+                else -> "SUCCESS: Media command '$norm' dispatched."
+            }
+        } catch (e: Exception) {
+            "ERROR: Could not control media playback: ${e.message}"
+        }
+    }
+
+    /**
+     * Capability 3: Read real-time battery, storage, and network status.
+     */
+    fun getDeviceStatus(type: String = "all"): String {
+        val norm = type.lowercase(Locale.ROOT).trim().ifBlank { "all" }
+        val parts = mutableListOf<String>()
+
+        if (norm == "battery" || norm == "all") {
+            parts.add(readBatteryStatus())
+        }
+        if (norm == "storage" || norm == "all") {
+            parts.add(readStorageStatus())
+        }
+        if (norm == "network" || norm == "all") {
+            parts.add(readNetworkStatus())
+        }
+        if (parts.isEmpty()) {
+            parts.add(readBatteryStatus())
+            parts.add(readStorageStatus())
+            parts.add(readNetworkStatus())
+        }
+        return "DEVICE_STATUS:\n${parts.joinToString("\n")}"
+    }
+
+    private fun readBatteryStatus(): String {
+        return try {
+            val batteryIntent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+            val pctFromIntent = if (batteryIntent != null) {
+                val level = batteryIntent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                val scale = batteryIntent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+                if (level >= 0 && scale > 0) ((level * 100f) / scale).toInt() else -1
+            } else -1
+            val pctFromBm = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+            val pct = when {
+                pctFromIntent in 0..100 -> pctFromIntent
+                pctFromBm in 0..100 -> pctFromBm
+                else -> -1
+            }
+            val status = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+            val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == BatteryManager.BATTERY_STATUS_FULL
+            val pctLabel = if (pct >= 0) "$pct%" else "Unknown"
+            val chargeLabel = if (charging) "Charging" else "Discharging"
+            "Battery: $pctLabel ($chargeLabel)"
+        } catch (e: Exception) {
+            "Battery: Unavailable (${e.message})"
+        }
+    }
+
+    private fun readStorageStatus(): String {
+        return try {
+            val stat = StatFs(Environment.getDataDirectory().path)
+            val availBytes = stat.availableBytes
+            val totalBytes = stat.totalBytes
+            val availGb = availBytes / (1024.0 * 1024.0 * 1024.0)
+            val totalGb = totalBytes / (1024.0 * 1024.0 * 1024.0)
+            String.format(Locale.US, "Storage: %.1f GB free of %.1f GB", availGb, totalGb)
+        } catch (e: Exception) {
+            "Storage: Unavailable (${e.message})"
+        }
+    }
+
+    private fun readNetworkStatus(): String {
+        return try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return "Network: Unavailable"
+            val activeNetwork = cm.activeNetwork
+            val caps = if (activeNetwork != null) cm.getNetworkCapabilities(activeNetwork) else null
+            if (caps == null) {
+                "Network: Offline"
+            } else when {
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Network: Connected via Wi-Fi"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Network: Connected via Ethernet"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> {
+                    val cellLabel = resolveCellularGeneration()
+                    "Network: Connected via $cellLabel"
+                }
+                else -> "Network: Online"
+            }
+        } catch (e: Exception) {
+            "Network: Unknown (${e.message})"
+        }
+    }
+
+    private fun resolveCellularGeneration(): String {
+        return try {
+            val hasPhoneState = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_PHONE_STATE
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!hasPhoneState) return "Mobile Data"
+            val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager ?: return "Mobile Data"
+            @Suppress("MissingPermission")
+            val netType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) tm.dataNetworkType else tm.networkType
+            when (netType) {
+                TelephonyManager.NETWORK_TYPE_NR -> "5G Cellular"
+                TelephonyManager.NETWORK_TYPE_LTE -> "4G LTE Cellular"
+                TelephonyManager.NETWORK_TYPE_HSPAP,
+                TelephonyManager.NETWORK_TYPE_HSPA,
+                TelephonyManager.NETWORK_TYPE_UMTS -> "3G Cellular"
+                else -> "Mobile Data"
+            }
+        } catch (_: Exception) {
+            "Mobile Data"
+        }
+    }
+
+    /**
+     * Capability 5: Screen text extraction & navigation gestures.
+     */
+    fun readScreenText(): String = RafelAccessibilityService.readVisibleScreenText()
+
+    fun accessibilityGesture(action: String): String = RafelAccessibilityService.performNavigationOrScroll(action)
+
+    /**
+     * Capability 7: Read recent call logs and store the latest named caller for follow-up context.
+     */
+    suspend fun getRecentCalls(filter: String? = "all", limit: Int = 5): String = withContext(Dispatchers.IO) {
+        val hasCallLog = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_CALL_LOG
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasCallLog) {
+            return@withContext "PERMISSION_DENIED: READ_CALL_LOG permission is required to check recent calls. Please grant Call Logs permission in Settings."
+        }
+
+        val normFilter = filter?.lowercase(Locale.ROOT)?.trim().orEmpty().ifBlank { "all" }
+        val safeLimit = limit.coerceIn(1, 20)
+        val selection = when (normFilter) {
+            "missed" -> "${CallLog.Calls.TYPE} = ${CallLog.Calls.MISSED_TYPE}"
+            "incoming" -> "${CallLog.Calls.TYPE} = ${CallLog.Calls.INCOMING_TYPE}"
+            "outgoing" -> "${CallLog.Calls.TYPE} = ${CallLog.Calls.OUTGOING_TYPE}"
+            else -> null
+        }
+
+        val entries = mutableListOf<String>()
+        var latestNamedContact: String? = null
+        val fmt = SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault())
+
+        try {
+            val projection = arrayOf(
+                CallLog.Calls.CACHED_NAME,
+                CallLog.Calls.NUMBER,
+                CallLog.Calls.TYPE,
+                CallLog.Calls.DATE
+            )
+            context.contentResolver.query(
+                CallLog.Calls.CONTENT_URI,
+                projection,
+                selection,
+                null,
+                "${CallLog.Calls.DATE} DESC"
+            )?.use { cursor ->
+                val nameIdx = cursor.getColumnIndex(CallLog.Calls.CACHED_NAME)
+                val numIdx = cursor.getColumnIndex(CallLog.Calls.NUMBER)
+                val typeIdx = cursor.getColumnIndex(CallLog.Calls.TYPE)
+                val dateIdx = cursor.getColumnIndex(CallLog.Calls.DATE)
+
+                while (cursor.moveToNext() && entries.size < safeLimit) {
+                    val cachedName = if (nameIdx >= 0) cursor.getString(nameIdx)?.trim() else null
+                    val number = if (numIdx >= 0) cursor.getString(numIdx)?.trim() else null
+                    val callTypeInt = if (typeIdx >= 0) cursor.getInt(typeIdx) else 0
+                    val dateMs = if (dateIdx >= 0) cursor.getLong(dateIdx) else 0L
+
+                    val displayLabel = when {
+                        !cachedName.isNullOrBlank() -> cachedName
+                        !number.isNullOrBlank() -> number
+                        else -> "Unknown"
+                    }
+                    if (latestNamedContact == null && !cachedName.isNullOrBlank()) {
+                        latestNamedContact = cachedName
+                    } else if (latestNamedContact == null && !number.isNullOrBlank()) {
+                        latestNamedContact = number
+                    }
+
+                    val typeLabel = when (callTypeInt) {
+                        CallLog.Calls.INCOMING_TYPE -> "Incoming"
+                        CallLog.Calls.OUTGOING_TYPE -> "Outgoing"
+                        CallLog.Calls.MISSED_TYPE -> "Missed"
+                        CallLog.Calls.REJECTED_TYPE -> "Rejected"
+                        else -> "Call"
+                    }
+                    val dateStr = if (dateMs > 0L) fmt.format(Date(dateMs)) else "Recent"
+                    entries.add("${entries.size + 1}. $displayLabel ($typeLabel, $dateStr)")
+                }
+            }
+        } catch (e: Exception) {
+            RafelLogger.logError("Failed reading CallLog", e)
+            return@withContext "ERROR: Could not read call logs: ${e.message}"
+        }
+
+        if (!latestNamedContact.isNullOrBlank()) {
+            updateLastActiveContact(latestNamedContact)
+        }
+
+        if (entries.isEmpty()) {
+            "EMPTY: No ${if (normFilter == "all") "recent" else normFilter} calls found."
+        } else {
+            "RECENT_CALLS ($normFilter):\n${entries.joinToString("\n")}"
         }
     }
 }

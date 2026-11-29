@@ -18,6 +18,17 @@ enum class AssistantIntent {
     OPEN_APP,
     SEARCH_YOUTUBE,
     DEVICE_CONTROL,
+    SET_ALARM,
+    SET_TIMER,
+    TOGGLE_SETTING,
+    MEDIA_CONTROL,
+    DEVICE_STATUS,
+    SAVE_NOTE,
+    GET_NOTES,
+    SET_REMINDER,
+    READ_SCREEN_TEXT,
+    ACCESSIBILITY_GESTURE,
+    RECENT_CALLS,
     SCREEN_SHARE,
     STOP_SCREEN_SHARE,
     DESCRIBE_SCREEN,
@@ -80,7 +91,10 @@ object AssistantIntentRouter {
 
     private val GREETING_ACTION_GUARD_WORDS = listOf(
         "call", "phone", "dial", "whatsapp", "open", "kholo", "search", "bhejo", "likho", "chalao",
-        "कॉल", "फोन", "फ़ोन", "डायल", "व्हाट्सएप", "व्हाट्सऐप", "खोलो", "सर्च", "भेजो", "लिखो", "चलाओ", "लगाओ"
+        "alarm", "timer", "reminder", "note", "notes", "bluetooth", "wifi", "dnd", "silent",
+        "hotspot", "battery", "storage", "scroll", "pause", "resume", "next", "previous",
+        "कॉल", "फोन", "फ़ोन", "डायल", "व्हाट्सएप", "व्हाट्सऐप", "खोलो", "सर्च", "भेजो", "लिखो", "चलाओ", "लगाओ",
+        "अलार्म", "टाइमर", "रिमाइंडर", "नोट", "नोट्स", "ब्लूटूथ", "वाईफाई", "साइलेंट", "बैटरी", "स्टोरेज", "स्क्रॉल"
     )
 
     private val CONVERSATIONAL_PREFIXES = listOf(
@@ -202,8 +216,21 @@ object AssistantIntentRouter {
             )
         }
 
-        // 5. Screen Sharing Commands
+        // 5. Screen Sharing & Accessibility Screen Reading/Gestures
         matchScreenShare(commandClean, raw)?.let { return it }
+        matchAccessibilityGesture(commandClean)?.let { return it }
+
+        // 5B. Alarm, Timer, Notes & Reminders
+        matchAlarmAndTimer(commandClean, raw)?.let { return it }
+        matchReminderAndNotes(commandClean, raw)?.let { return it }
+
+        // 5C. Recent Call Logs (must precede CALL_CONTACT so "missed call kiska tha" isn't treated as calling)
+        matchRecentCalls(commandClean)?.let { return it }
+
+        // 5D. Device Toggles, Media Playback Controls & Status Checks
+        matchToggleDeviceSetting(commandClean)?.let { return it }
+        matchMediaControl(commandClean)?.let { return it }
+        matchDeviceStatus(commandClean)?.let { return it }
 
         // 6. YouTube Search
         matchYouTubeSearch(commandClean, raw)?.let { return it }
@@ -312,6 +339,22 @@ object AssistantIntentRouter {
                 secondaryData = null,
                 confidence = 0.98f,
                 reason = "User requested to start screen sharing"
+            )
+        }
+
+        val readTextCommands = listOf(
+            "read screen text", "read text on screen", "screen par kya likha hai",
+            "screen text padho", "screen padho", "read the screen text",
+            "स्क्रीन पर क्या लिखा है", "स्क्रीन टेक्स्ट पढ़ो", "स्क्रीन पर लिखा हुआ पढ़ो"
+        )
+        if (readTextCommands.any { clean == it || clean.contains(it) }) {
+            return SemanticIntentResult(
+                intent = AssistantIntent.READ_SCREEN_TEXT,
+                explicitAction = true,
+                target = null,
+                secondaryData = null,
+                confidence = 0.98f,
+                reason = "User requested reading visible screen text via Accessibility"
             )
         }
 
@@ -1072,6 +1115,38 @@ object AssistantIntentRouter {
                 return SemanticIntentResult(AssistantIntent.DEVICE_CONTROL, true, "click", clickTarget, 0.92f, "Accessibility click command")
             }
         }
+        return null
+    }
+
+    private fun matchAccessibilityGesture(clean: String): SemanticIntentResult? {
+        val scrollDownPhrases = listOf(
+            "scroll down", "neeche scroll", "niche scroll", "scroll neeche", "scroll niche",
+            "नीचे स्क्रॉल", "स्क्रॉल डाउन"
+        )
+        if (scrollDownPhrases.any { clean.contains(it) }) {
+            return SemanticIntentResult(
+                intent = AssistantIntent.ACCESSIBILITY_GESTURE,
+                explicitAction = true,
+                target = "scroll_down",
+                secondaryData = null,
+                confidence = 0.96f,
+                reason = "Accessibility scroll down gesture"
+            )
+        }
+        val scrollUpPhrases = listOf(
+            "scroll up", "upar scroll", "scroll upar",
+            "ऊपर स्क्रॉल", "स्क्रॉल अप"
+        )
+        if (scrollUpPhrases.any { clean.contains(it) }) {
+            return SemanticIntentResult(
+                intent = AssistantIntent.ACCESSIBILITY_GESTURE,
+                explicitAction = true,
+                target = "scroll_up",
+                secondaryData = null,
+                confidence = 0.96f,
+                reason = "Accessibility scroll up gesture"
+            )
+        }
         if (clean in listOf(
                 "go back", "piche jao", "peeche jao", "back jao", "go home", "home screen", "recent apps", "recents kholo",
                 "पीछे जाओ", "वापस जाओ", "होम स्क्रीन", "होम पर जाओ", "रीसेंट ऐप्स"
@@ -1082,7 +1157,329 @@ object AssistantIntentRouter {
                 clean.contains("recent") || clean.contains("रीसेंट") -> "recents"
                 else -> "back"
             }
-            return SemanticIntentResult(AssistantIntent.DEVICE_CONTROL, true, "accessibility_nav", navAction, 0.92f, "Accessibility navigation command ($navAction)")
+            return SemanticIntentResult(
+                intent = AssistantIntent.ACCESSIBILITY_GESTURE,
+                explicitAction = true,
+                target = navAction,
+                secondaryData = null,
+                confidence = 0.94f,
+                reason = "Accessibility navigation command ($navAction)"
+            )
+        }
+        return null
+    }
+
+    private fun matchAlarmAndTimer(clean: String, raw: String): SemanticIntentResult? {
+        val hasAlarm = clean.contains("alarm") || clean.contains("अलार्म")
+        if (hasAlarm && (
+                clean.contains("set") || clean.contains("laga") || clean.contains("lagao") || clean.contains("baje") ||
+                    clean.contains("wake") || clean.contains("लगा") || clean.contains("सेट") || clean.contains("बजे")
+                )
+        ) {
+            val (hour, minute) = parseTimeHourMinute(raw)
+            val timeFormatted = String.format(Locale.US, "%02d:%02d", hour, minute)
+            return SemanticIntentResult(
+                intent = AssistantIntent.SET_ALARM,
+                explicitAction = true,
+                target = timeFormatted,
+                secondaryData = null,
+                confidence = 0.96f,
+                reason = "Explicit alarm scheduling request for $timeFormatted"
+            )
+        }
+
+        val hasTimer = clean.contains("timer") || clean.contains("टाइमर")
+        if (hasTimer) {
+            val seconds = parseDurationSeconds(clean)
+            return SemanticIntentResult(
+                intent = AssistantIntent.SET_TIMER,
+                explicitAction = true,
+                target = seconds.toString(),
+                secondaryData = null,
+                confidence = 0.96f,
+                reason = "Explicit countdown timer request for ${seconds}s"
+            )
+        }
+
+        return null
+    }
+
+    private fun parseTimeHourMinute(raw: String): Pair<Int, Int> {
+        val lowerRaw = raw.lowercase(Locale.ROOT)
+        val colonMatch = Regex("\\b(\\d{1,2})\\s*[:.]\\s*(\\d{1,2})\\b").find(lowerRaw)
+        var hour = 7
+        var minute = 0
+        if (colonMatch != null) {
+            hour = colonMatch.groupValues[1].toIntOrNull()?.coerceIn(0, 23) ?: 7
+            minute = colonMatch.groupValues[2].toIntOrNull()?.coerceIn(0, 59) ?: 0
+        } else {
+            val numMatch = Regex("\\b(\\d{1,2})\\b").find(lowerRaw)
+            if (numMatch != null) {
+                hour = numMatch.groupValues[1].toIntOrNull()?.coerceIn(0, 23) ?: 7
+            }
+            if (lowerRaw.contains("sava ") || lowerRaw.contains("सवा ")) minute = 15
+            else if (lowerRaw.contains("sadhe ") || lowerRaw.contains("साढ़े ")) minute = 30
+            else if (lowerRaw.contains("paune ") || lowerRaw.contains("पौने ")) {
+                hour = if (hour > 1) hour - 1 else 12
+                minute = 45
+            }
+        }
+
+        val isPm = lowerRaw.contains("pm") || lowerRaw.contains("shaam") || lowerRaw.contains("sham") ||
+            lowerRaw.contains("raat") || lowerRaw.contains("dopahar") ||
+            lowerRaw.contains("शाम") || lowerRaw.contains("रात") || lowerRaw.contains("दोपहर")
+        val isAm = lowerRaw.contains("am") || lowerRaw.contains("subah") || lowerRaw.contains("सुबह")
+
+        if (isPm && hour in 1..11) {
+            hour += 12
+        } else if (isAm && hour == 12) {
+            hour = 0
+        }
+        return Pair(hour.coerceIn(0, 23), minute.coerceIn(0, 59))
+    }
+
+    private fun parseDurationSeconds(clean: String): Int {
+        val numMatch = Regex("\\b(\\d{1,4})\\b").find(clean)
+        val amount = numMatch?.groupValues?.get(1)?.toIntOrNull()?.coerceAtLeast(1) ?: 5
+        return when {
+            clean.contains("hour") || clean.contains("hr") || clean.contains("ghanta") ||
+                clean.contains("ghante") || clean.contains("घंटा") || clean.contains("घंटे") -> amount * 3600
+            clean.contains("second") || clean.contains("sec") || clean.contains("सेकंड") -> amount
+            else -> amount * 60
+        }
+    }
+
+    private fun matchReminderAndNotes(clean: String, raw: String): SemanticIntentResult? {
+        // 1. Get Notes
+        val getNotesPatterns = listOf(
+            "show my notes", "get notes", "read my notes", "show notes", "my notes", "list notes",
+            "mere notes dikhao", "notes dikhao", "notes padho", "saved notes", "note dikhao",
+            "मेरे नोट्स दिखाओ", "नोट्स दिखाओ", "नोट्स पढ़ो", "नोट दिखाओ", "मेरे नोट्स"
+        )
+        if (getNotesPatterns.any { clean == it || clean.startsWith(it) || clean.contains(it) }) {
+            val query = clean
+                .replace(Regex("(?:show|get|read|list|mere|saved|dikhao|padho|notes|note|my|for|about|दिखाओ|पढ़ो|मेरे|नोट्स|नोट)"), "")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            return SemanticIntentResult(
+                intent = AssistantIntent.GET_NOTES,
+                explicitAction = true,
+                target = query,
+                secondaryData = null,
+                confidence = 0.95f,
+                reason = "Explicit request to read saved notes"
+            )
+        }
+
+        // 2. Save Note
+        val saveNoteRegexes = listOf(
+            Regex("^(?:save\\s+(?:a\\s+)?note|take\\s+(?:a\\s+)?note|write\\s+(?:a\\s+)?note|note\\s+(?:this\\s+)?down)(?:\\s+(?:that|saying|:))?\\s+(.+)$"),
+            Regex("^(?:ek\\s+)?note\\s+(?:save\\s+karo|likho|banao|save\\s+kar\\s+do|note\\s+karo)(?:\\s+(?:ki|:))?\\s+(.+)$"),
+            Regex("^(?:एक\\s+)?(?:नोट|नोट्स)\\s+(?:सेव\\s+करो|सेव\\s+कर\\s+दो|लिखो|लिख\\s+दो|बनाओ)(?:\\s+(?:कि|:))?\\s+(.+)$")
+        )
+        for (regex in saveNoteRegexes) {
+            regex.find(clean)?.let { match ->
+                val content = match.groupValues.getOrNull(1)?.trim().orEmpty()
+                if (content.isNotBlank()) {
+                    return SemanticIntentResult(
+                        intent = AssistantIntent.SAVE_NOTE,
+                        explicitAction = true,
+                        target = content,
+                        secondaryData = null,
+                        confidence = 0.96f,
+                        reason = "Explicit note saving request"
+                    )
+                }
+            }
+        }
+        if (clean.endsWith(" note save karo") || clean.endsWith(" नोट सेव करो") || clean.endsWith(" note likho")) {
+            val content = clean
+                .removeSuffix(" note save karo")
+                .removeSuffix(" नोट सेव करो")
+                .removeSuffix(" note likho")
+                .trim()
+            if (content.isNotBlank()) {
+                return SemanticIntentResult(
+                    intent = AssistantIntent.SAVE_NOTE,
+                    explicitAction = true,
+                    target = content,
+                    secondaryData = null,
+                    confidence = 0.94f,
+                    reason = "Explicit note saving request"
+                )
+            }
+        }
+
+        // 3. Set Reminder
+        val hasReminderKeyword = clean.contains("remind") || clean.contains("reminder") ||
+            clean.contains("yaad dila") || clean.contains("रिमाइंडर") || clean.contains("याद दिला")
+        if (hasReminderKeyword) {
+            val delayRegex = Regex("(?:in|after)\\s+(\\d{1,4})\\s*(?:min|mins|minute|minutes|hr|hour|hours)|(\\d{1,4})\\s*(?:minute|min|ghante|मिनट|घंटे)\\s*(?:baad|ke baad|बाद)")
+            val delayMatch = delayRegex.find(clean)
+            var delayMinutes: Int? = null
+            if (delayMatch != null) {
+                val num = (delayMatch.groupValues[1].ifBlank { delayMatch.groupValues[2] }).toIntOrNull()
+                if (num != null && num > 0) {
+                    val unitStr = delayMatch.value.lowercase(Locale.ROOT)
+                    delayMinutes = if (unitStr.contains("hr") || unitStr.contains("hour") || unitStr.contains("ghante") || unitStr.contains("घंटे")) {
+                        num * 60
+                    } else {
+                        num
+                    }
+                }
+            }
+
+            var title = clean
+                .replace(delayRegex, " ")
+                .replace(Regex("\\b(?:remind me to|remind me|set a reminder to|set a reminder for|set reminder to|set reminder|reminder laga do|reminder lagao|reminder set karo|yaad dilana|yaad dila dena|mujhe)\\b"), " ")
+                .replace(Regex("(?:रिमाइंडर लगाओ|रिमाइंडर सेट करो|मुझे|याद दिलाना|याद दिला देना|याद दिला दो|को|का)"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (title.isBlank()) {
+                title = raw.trim()
+            }
+            val meta = if (delayMinutes != null) "delay:$delayMinutes" else "delay:15"
+            return SemanticIntentResult(
+                intent = AssistantIntent.SET_REMINDER,
+                explicitAction = true,
+                target = title,
+                secondaryData = meta,
+                confidence = 0.95f,
+                reason = "Explicit scheduled reminder request"
+            )
+        }
+
+        return null
+    }
+
+    private fun matchRecentCalls(clean: String): SemanticIntentResult? {
+        val recentCallPatterns = listOf(
+            "recent call", "recent calls", "call log", "call history", "missed call", "last call",
+            "incoming call", "outgoing call", "aakhri call", "akhri call", "kisne call kiya",
+            "kiska call aaya", "call aaya tha", "missed calls",
+            "मिस्ड कॉल", "कॉल हिस्ट्री", "कॉल लॉग", "रीसेंट कॉल", "आखिरी कॉल", "किसने कॉल किया", "किसका कॉल आया"
+        )
+        if (recentCallPatterns.none { clean.contains(it) }) return null
+
+        val filter = when {
+            clean.contains("miss") || clean.contains("मिस") -> "missed"
+            clean.contains("incoming") || clean.contains("आने वाली") || clean.contains("किसने कॉल") || clean.contains("kisne call") || clean.contains("call aaya") -> "incoming"
+            clean.contains("outgoing") || clean.contains("जाने वाली") -> "outgoing"
+            else -> "all"
+        }
+        val limit = Regex("\\b(\\d{1,2})\\b").find(clean)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(1, 20) ?: 5
+        return SemanticIntentResult(
+            intent = AssistantIntent.RECENT_CALLS,
+            explicitAction = true,
+            target = filter,
+            secondaryData = limit.toString(),
+            confidence = 0.96f,
+            reason = "Explicit call log query ($filter)"
+        )
+    }
+
+    private fun matchToggleDeviceSetting(clean: String): SemanticIntentResult? {
+        val setting = when {
+            clean.contains("dnd") || clean.contains("do not disturb") || clean.contains("डीएनडी") || clean.contains("डू नॉट डिस्टर्ब") -> "dnd"
+            clean.contains("silent") || clean.contains("साइलेंट") || clean.contains("रिंगर") -> "silent"
+            clean.contains("bluetooth") || clean.contains("ब्लूटूथ") -> "bluetooth"
+            clean.contains("wifi") || clean.contains("wi fi") || clean.contains("वाईफाई") || clean.contains("वाई फाई") -> "wifi"
+            clean.contains("hotspot") || clean.contains("हॉटस्पॉट") -> "hotspot"
+            clean.contains("autorotate") || clean.contains("auto rotate") || clean.contains("ऑटो रोटेट") || clean.contains("रोटेशन") -> "autorotate"
+            else -> null
+        } ?: return null
+
+        val hasActionVerb = clean.contains("on") || clean.contains("off") || clean.contains("enable") ||
+            clean.contains("disable") || clean.contains("turn") || clean.contains("toggle") ||
+            clean.contains("karo") || clean.contains("kholo") || clean.contains("band") ||
+            clean.contains("chalu") || clean.contains("lagao") || clean.contains("hataye") ||
+            clean.contains("ऑन") || clean.contains("ऑफ") || clean.contains("चालू") ||
+            clean.contains("बंद") || clean.contains("करो") || clean.contains("लगाओ") || clean.contains("हटाओ")
+        if (!hasActionVerb) return null
+
+        val state = if (
+            clean.contains("off") || clean.contains("disable") || clean.contains("band") ||
+            clean.contains("hatao") || clean.contains("hataye") || clean.contains("unmute") ||
+            clean.contains("ऑफ") || clean.contains("बंद") || clean.contains("हटाओ")
+        ) "off" else "on"
+
+        return SemanticIntentResult(
+            intent = AssistantIntent.TOGGLE_SETTING,
+            explicitAction = true,
+            target = setting,
+            secondaryData = state,
+            confidence = 0.96f,
+            reason = "Explicit device setting toggle ($setting -> $state)"
+        )
+    }
+
+    private fun matchMediaControl(clean: String): SemanticIntentResult? {
+        val action = when {
+            clean in listOf(
+                "pause", "pause music", "pause song", "music pause karo", "gaana pause karo", "gaana roko", "music roko",
+                "गाना रोको", "गाना पॉज़ करो", "म्यूजिक पॉज़ करो", "म्यूजिक रोको"
+            ) || (clean.contains("pause") && (clean.contains("music") || clean.contains("song") || clean.contains("gaana") || clean.contains("media"))) -> "pause"
+            clean in listOf(
+                "resume", "resume music", "resume song", "play music", "music resume karo", "gaana wapas chalao", "music play karo",
+                "गाना फिर चलाओ", "म्यूजिक प्ले करो", "म्यूजिक चलाओ", "रिज्यूम करो"
+            ) -> "resume"
+            clean in listOf(
+                "next song", "next track", "skip song", "agla gaana", "next gaana", "gaana change karo",
+                "अगला गाना", "गाना बदलो", "नेक्स्ट सॉन्ग"
+            ) -> "next"
+            clean in listOf(
+                "previous song", "previous track", "pichla gaana", "last song",
+                "पिछला गाना", "प्रीवियस सॉन्ग"
+            ) -> "previous"
+            clean in listOf(
+                "stop music", "stop song", "gaana band karo", "music band karo",
+                "गाना बंद करो", "म्यूजिक बंद करो"
+            ) -> "stop"
+            else -> null
+        } ?: return null
+
+        return SemanticIntentResult(
+            intent = AssistantIntent.MEDIA_CONTROL,
+            explicitAction = true,
+            target = action,
+            secondaryData = null,
+            confidence = 0.96f,
+            reason = "Explicit media playback control ($action)"
+        )
+    }
+
+    private fun matchDeviceStatus(clean: String): SemanticIntentResult? {
+        val isBatteryQuery = (clean.contains("battery") || clean.contains("बैटरी")) &&
+            (clean.contains("status") || clean.contains("level") || clean.contains("percent") ||
+                clean.contains("check") || clean.contains("kitni") || clean.contains("kitna") ||
+                clean.contains("कितनी") || clean.contains("कितना") || clean.contains("चेक") || clean.contains("स्टेटस"))
+        if (isBatteryQuery) {
+            return SemanticIntentResult(AssistantIntent.DEVICE_STATUS, true, "battery", null, 0.96f, "Battery status query")
+        }
+
+        val isStorageQuery = (clean.contains("storage") || clean.contains("space") || clean.contains("memory") ||
+            clean.contains("स्टोरेज") || clean.contains("मेमोरी")) &&
+            (clean.contains("status") || clean.contains("check") || clean.contains("free") || clean.contains("kitna") ||
+                clean.contains("kitni") || clean.contains("bacha") || clean.contains("khali") ||
+                clean.contains("कितना") || clean.contains("कितनी") || clean.contains("खाली") || clean.contains("चेक"))
+        if (isStorageQuery) {
+            return SemanticIntentResult(AssistantIntent.DEVICE_STATUS, true, "storage", null, 0.96f, "Storage status query")
+        }
+
+        val isNetworkQuery = (clean.contains("network") || clean.contains("internet") || clean.contains("wifi") ||
+            clean.contains("नेटवर्क") || clean.contains("इंटरनेट")) &&
+            (clean.contains("status") || clean.contains("check") || clean.contains("connected") || clean.contains("speed") ||
+                clean.contains("चेक") || clean.contains("स्टेटस") || clean.contains("कैसा") || clean.contains("है क्या"))
+        if (isNetworkQuery) {
+            return SemanticIntentResult(AssistantIntent.DEVICE_STATUS, true, "network", null, 0.95f, "Network status query")
+        }
+
+        if (clean in listOf(
+                "device status", "phone status", "system status", "check device status",
+                "फोन का स्टेटस", "फ़ोन का स्टेटस", "डिवाइस स्टेटस", "फोन स्टेटस बताओ"
+            )
+        ) {
+            return SemanticIntentResult(AssistantIntent.DEVICE_STATUS, true, "all", null, 0.95f, "Device status overview query")
         }
         return null
     }

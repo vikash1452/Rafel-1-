@@ -226,6 +226,60 @@ class MemoryManager private constructor(context: Context) {
         }
     }
 
+    suspend fun saveNote(content: String): NoteEntity? {
+        val clean = content.trim()
+        if (clean.isBlank()) return null
+        val entity = NoteEntity(content = clean, createdAt = System.currentTimeMillis())
+        return try {
+            val id = memoryDao.insertNote(entity)
+            entity.copy(id = id)
+        } catch (e: Exception) {
+            RafelLogger.logError("Failed to save note", e)
+            null
+        }
+    }
+
+    suspend fun getNotes(query: String? = null): List<NoteEntity> {
+        return try {
+            val q = query?.trim().orEmpty()
+            if (q.isBlank()) memoryDao.getAllNotes() else memoryDao.searchNotes(q)
+        } catch (e: Exception) {
+            RafelLogger.logError("Failed to load notes", e)
+            emptyList()
+        }
+    }
+
+    fun observeNotes(): kotlinx.coroutines.flow.Flow<List<NoteEntity>> = memoryDao.observeAllNotes()
+
+    suspend fun saveReminder(title: String, triggerAtMillis: Long): ReminderEntity? {
+        val clean = title.trim()
+        if (clean.isBlank()) return null
+        val entity = ReminderEntity(
+            title = clean,
+            triggerAtMillis = triggerAtMillis,
+            isCompleted = false,
+            createdAt = System.currentTimeMillis()
+        )
+        return try {
+            val id = memoryDao.insertReminder(entity)
+            entity.copy(id = id)
+        } catch (e: Exception) {
+            RafelLogger.logError("Failed to save reminder", e)
+            null
+        }
+    }
+
+    suspend fun getUpcomingReminders(fromMillis: Long = System.currentTimeMillis()): List<ReminderEntity> {
+        return try {
+            memoryDao.getUpcomingReminders(fromMillis)
+        } catch (e: Exception) {
+            RafelLogger.logError("Failed to query upcoming reminders", e)
+            emptyList()
+        }
+    }
+
+    fun observeReminders(): kotlinx.coroutines.flow.Flow<List<ReminderEntity>> = memoryDao.observeAllReminders()
+
     companion object {
         @Volatile
         private var INSTANCE: MemoryManager? = null

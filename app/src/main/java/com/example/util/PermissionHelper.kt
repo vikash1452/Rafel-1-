@@ -180,6 +180,20 @@ object PermissionHelper {
         return list
     }
 
+    fun getCallLogPermissionItem(context: Context): PermissionItem {
+        return PermissionItem(
+            id = "call_logs",
+            name = "Call Logs",
+            description = "Read recent/missed calls only when you ask Rafel.",
+            manifestPermission = Manifest.permission.READ_CALL_LOG,
+            isGranted = isPermissionGranted(context, Manifest.permission.READ_CALL_LOG)
+        )
+    }
+
+    fun getAllPermissions(context: Context): List<PermissionItem> {
+        return getAll10Permissions(context) + getCallLogPermissionItem(context)
+    }
+
     fun openAppSettings(context: Context) {
         val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
             data = Uri.fromParts("package", context.packageName, null)

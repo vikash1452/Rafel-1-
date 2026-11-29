@@ -504,6 +504,154 @@ class LiveSessionManager(
                     putJsonArray("required") { add("query") }
                 }
             })
+            add(buildJsonObject {
+                put("name", "setAlarm")
+                put("description", "Set an alarm at a specific hour (0-23) and minute (0-59), with optional label and weekdays (Calendar.SUNDAY=1 .. Calendar.SATURDAY=7).")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("hour") { put("type", "INTEGER") }
+                        putJsonObject("minute") { put("type", "INTEGER") }
+                        putJsonObject("label") { put("type", "STRING") }
+                        putJsonObject("days") {
+                            put("type", "ARRAY")
+                            putJsonObject("items") { put("type", "INTEGER") }
+                        }
+                    }
+                    putJsonArray("required") { add("hour"); add("minute") }
+                }
+            })
+            add(buildJsonObject {
+                put("name", "setTimer")
+                put("description", "Start a countdown timer for the given duration in seconds, with optional label.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("seconds") { put("type", "INTEGER") }
+                        putJsonObject("label") { put("type", "STRING") }
+                    }
+                    putJsonArray("required") { add("seconds") }
+                }
+            })
+            add(buildJsonObject {
+                put("name", "toggleDeviceSetting")
+                put("description", "Toggle or open device settings: 'dnd', 'silent', 'bluetooth', 'wifi', 'hotspot', 'autorotate' with state 'on' or 'off'.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("setting") {
+                            put("type", "STRING")
+                            put("description", "One of: dnd, silent, bluetooth, wifi, hotspot, autorotate")
+                        }
+                        putJsonObject("state") {
+                            put("type", "STRING")
+                            put("description", "'on' or 'off'")
+                        }
+                    }
+                    putJsonArray("required") { add("setting"); add("state") }
+                }
+            })
+            add(buildJsonObject {
+                put("name", "controlMedia")
+                put("description", "Control currently playing media playback: 'pause', 'play', 'resume', 'next', 'previous', or 'stop'.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("action") {
+                            put("type", "STRING")
+                            put("description", "One of: pause, play, resume, next, previous, stop")
+                        }
+                    }
+                    putJsonArray("required") { add("action") }
+                }
+            })
+            add(buildJsonObject {
+                put("name", "getDeviceStatus")
+                put("description", "Check device battery level/charging status, storage free space, or network type.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("type") {
+                            put("type", "STRING")
+                            put("description", "One of: battery, storage, network, or all")
+                        }
+                    }
+                }
+            })
+            add(buildJsonObject {
+                put("name", "saveNote")
+                put("description", "Save a quick text note to persistent device memory.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("content") { put("type", "STRING") }
+                    }
+                    putJsonArray("required") { add("content") }
+                }
+            })
+            add(buildJsonObject {
+                put("name", "getNotes")
+                put("description", "Retrieve saved notes, optionally filtered by a search keyword.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("query") { put("type", "STRING") }
+                    }
+                }
+            })
+            add(buildJsonObject {
+                put("name", "setReminder")
+                put("description", "Schedule a timed notification reminder using delayMinutes or triggerAtMillis.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("title") { put("type", "STRING") }
+                        putJsonObject("triggerAtMillis") { put("type", "INTEGER") }
+                        putJsonObject("delayMinutes") { put("type", "INTEGER") }
+                    }
+                    putJsonArray("required") { add("title") }
+                }
+            })
+            add(buildJsonObject {
+                put("name", "readScreenText")
+                put("description", "Read visible text currently displayed on the screen via Accessibility (excludes passwords).")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {}
+                }
+            })
+            add(buildJsonObject {
+                put("name", "accessibilityGesture")
+                put("description", "Perform screen navigation or scroll: 'back', 'home', 'recents', 'scroll_up', or 'scroll_down'.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("action") {
+                            put("type", "STRING")
+                            put("description", "One of: back, home, recents, scroll_up, scroll_down")
+                        }
+                        putJsonObject("confirmed") {
+                            put("type", "BOOLEAN")
+                            put("description", "Only true if user explicitly confirmed a send tap.")
+                        }
+                    }
+                    putJsonArray("required") { add("action") }
+                }
+            })
+            add(buildJsonObject {
+                put("name", "getRecentCalls")
+                put("description", "Read recent incoming, outgoing, or missed calls from call history.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("filter") {
+                            put("type", "STRING")
+                            put("description", "One of: missed, incoming, outgoing, or all")
+                        }
+                        putJsonObject("limit") { put("type", "INTEGER") }
+                    }
+                }
+            })
         }
     }
 
@@ -844,17 +992,25 @@ class LiveSessionManager(
     }
 
     private fun sendSetupMessage(ws: WebSocket, sessionId: Long) {
+        val setupMsg = buildSetupMessageJson()
+        RafelLogger.logGeminiConnection("Sending setup message with model $activeModelInUse (sessionId=$sessionId)")
+        RafelLogger.logDiagnostic("Sending setup message with model $activeModelInUse (sessionId=$sessionId)")
+        ws.send(setupMsg.toString())
+    }
+
+    internal fun buildSetupMessageJson(): JsonObject {
         val systemPrompt = com.example.ai.RafelPersona.VOICE_LIVE_HUMAN_SYSTEM_PROMPT + "\n\n" +
             com.example.voice.VoiceBehaviorSettings.VOICE_DELIVERY_DIRECTIVE + "\n\n" + """
 PHONE TOOLS (SILENT & NATURAL):
 - Default to normal conversation. Greetings or casual talk ("Hello", "Hi", "Hey Rafel", "Hello Rahul", "Kya haal hai") NEVER call any tool—"Hello" never means "Call".
-- Only call tools on an explicit action verb: `searchAndCallContact` (call/phone lagao), `openApp` (open/kholo), `sendWhatsAppMessage` (WhatsApp bhejo), `composeMessage` (Instagram/Telegram/Messenger/Signal/SMS draft), `readRecentMessages` (messages/notifications padho), `explainMessage`, `sendSms`, `describeScreen` (screen dekho/batao).
+- Only call tools on an explicit action verb: `searchAndCallContact` (call/phone lagao), `openApp` (open/kholo), `sendWhatsAppMessage` (WhatsApp bhejo), `composeMessage` (Instagram/Telegram/Messenger/Signal/SMS draft), `readRecentMessages`, `explainMessage`, `sendSms`, `describeScreen`, `setAlarm`, `setTimer`, `toggleDeviceSetting`, `controlMedia`, `getDeviceStatus`, `saveNote`, `getNotes`, `setReminder`, `readScreenText`, `accessibilityGesture`, `getRecentCalls`.
+- Follow-up context: When user says "usi ko" / "usko" / "him" / "her" / "them" right after checking recent calls or messaging/calling someone, use that contact name (or pass the pronoun so the phone controller resolves it).
 - Execute tools silently without announcing your plan. Never invent phone numbers or dial 121; always pass the exact spoken `contactName`.
 - After a tool returns, reply casually and truthfully like a friend in 1 short sentence:
   * `openApp` SUCCESS -> "[App] khol diya!" | NOT_INSTALLED -> tell them it's not installed and they can grab it from Play Store (don't blame a technical error).
   * `searchAndCallContact` SUCCESS -> casually confirm the dialer/call is up | AMBIGUOUS -> ask which contact | NOT_FOUND -> say you couldn't find that contact.
   * `sendWhatsAppMessage` SUCCESS -> say WhatsApp khul gaya hai aur message ready hai, bas Send daba dena (never claim it's already sent) | NOT_INSTALLED -> say WhatsApp isn't installed.
-  * `sendSms` / `describeScreen` -> reply naturally and truthfully; never pretend a failed/denied action succeeded.
+  * Other tools (`setAlarm`, `setTimer`, `toggleDeviceSetting`, `controlMedia`, `getDeviceStatus`, `saveNote`, `getNotes`, `setReminder`, `readScreenText`, `accessibilityGesture`, `getRecentCalls`, `sendSms`, `describeScreen`) -> reply naturally and truthfully; never pretend a failed/denied action succeeded.
         """.trimIndent()
 
         val memoryContext = com.example.conversation.RafelConversationManager.getInstance(context).formatVoiceHistoryContext(limit = 10)
@@ -867,8 +1023,11 @@ PHONE TOOLS (SILENT & NATURAL):
         // Sulafat is Gemini 2.5 Native Audio's warmest, sweetest HD female voice;
         // gracefully fall back to Leda (Youthful) if a legacy Gemini 2.0 model is ever used.
         val effectiveVoiceName = if (activeModelInUse.contains("2.0")) "Leda" else VoiceConfig.GEMINI_VOICE_NAME
+        val enableSearchGrounding = !useMinimalSetupFallback &&
+            VoiceConfig.isGoogleSearchGroundingEnabled(context) &&
+            aiModelManager.healthMonitor.isOnline.value
 
-        val setupMsg = buildJsonObject {
+        return buildJsonObject {
             putJsonObject("setup") {
                 put("model", activeModelInUse)
                 putJsonObject("generationConfig") {
@@ -915,13 +1074,14 @@ PHONE TOOLS (SILENT & NATURAL):
                 }
                 putJsonArray("tools") {
                     add(toolsJson)
+                    if (enableSearchGrounding) {
+                        add(buildJsonObject {
+                            putJsonObject("googleSearch") {}
+                        })
+                    }
                 }
             }
         }
-
-        RafelLogger.logGeminiConnection("Sending setup message with model $activeModelInUse (sessionId=$sessionId)")
-        RafelLogger.logDiagnostic("Sending setup message with model $activeModelInUse (sessionId=$sessionId)")
-        ws.send(setupMsg.toString())
     }
 
     private var watchdogJob: Job? = null

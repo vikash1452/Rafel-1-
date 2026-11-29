@@ -1,5 +1,6 @@
 package com.example.voice
 
+import android.content.Context
 import android.media.AudioFormat
 
 /**
@@ -7,6 +8,10 @@ import android.media.AudioFormat
  * Engineered for natural human conversational prosody, ultra-low latency, and zero clipping.
  */
 object VoiceConfig {
+    const val PREFS_NAME = "RafelPrefs"
+    const val KEY_GOOGLE_SEARCH_GROUNDING = "google_search_grounding_enabled"
+    const val KEY_WAKE_WORD_ENABLED = "wake_word_enabled"
+
     // Microphone Input (Gemini Live expects 16kHz, 16-bit PCM, Mono)
     const val SAMPLE_RATE_IN = 16000
     const val CHANNEL_IN = AudioFormat.CHANNEL_IN_MONO
@@ -68,4 +73,28 @@ object VoiceConfig {
     const val GEMINI_LIVE_MODEL = "models/gemini-2.5-flash-native-audio-preview-12-2025"
     // Sulafat: Gemini 2.5 Native Audio's warmest, sweetest, most emotionally expressive HD female voice
     const val GEMINI_VOICE_NAME = "Sulafat"
+
+    fun isGoogleSearchGroundingEnabled(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_GOOGLE_SEARCH_GROUNDING, true)
+    }
+
+    fun setGoogleSearchGroundingEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_GOOGLE_SEARCH_GROUNDING, enabled)
+            .apply()
+    }
+
+    fun isWakeWordEnabled(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_WAKE_WORD_ENABLED, false)
+    }
+
+    fun setWakeWordEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_WAKE_WORD_ENABLED, enabled)
+            .apply()
+    }
 }

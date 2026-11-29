@@ -125,12 +125,13 @@ class GeminiTextClient(
         }
     }
 
-    private fun buildGenerationPayload(
+    internal fun buildGenerationPayload(
         candidateModel: String,
         systemPrompt: String,
         contentsArray: JsonArray,
         temperature: Double,
-        maxOutputTokens: Int
+        maxOutputTokens: Int,
+        enableSearchGrounding: Boolean = false
     ): String {
         val cleanModel = candidateModel.removePrefix("models/").lowercase()
         val supportsThinkingConfig = cleanModel.contains("2.5")
@@ -141,6 +142,13 @@ class GeminiTextClient(
                 }
             }
             put("contents", contentsArray)
+            if (enableSearchGrounding) {
+                putJsonArray("tools") {
+                    add(buildJsonObject {
+                        putJsonObject("google_search") {}
+                    })
+                }
+            }
             putJsonObject("generationConfig") {
                 put("temperature", temperature)
                 put("topP", 0.95)
@@ -153,6 +161,20 @@ class GeminiTextClient(
                 }
             }
         }.toString()
+    }
+
+    private fun shouldAttachSearchGrounding(
+        enableSearchGrounding: Boolean,
+        turnCategory: TurnCategory,
+        newPrompt: String
+    ): Boolean {
+        if (!enableSearchGrounding) return false
+        if (aiModelManager != null && !aiModelManager.healthMonitor.isOnline.value) return false
+        val intent = com.example.tools.AssistantIntentRouter.classifyIntent(newPrompt)
+        if (intent.explicitAction || intent.intent == com.example.tools.AssistantIntent.GREETING) return false
+        return intent.intent == com.example.tools.AssistantIntent.QUESTION ||
+            turnCategory == TurnCategory.SIMPLE_QUESTION ||
+            turnCategory == TurnCategory.TECHNICAL_OR_DETAILED
     }
 
     private val isProductionCloudClient: Boolean
@@ -201,7 +223,8 @@ class GeminiTextClient(
         apiKey: String,
         recentHistory: List<UnifiedMessage>,
         newPrompt: String,
-        relevantMemorySummary: String = ""
+        relevantMemorySummary: String = "",
+        enableSearchGrounding: Boolean = false
     ): Result<String> = withContext(Dispatchers.IO) {
         currentCoroutineContext().ensureActive()
 
@@ -299,6 +322,7 @@ class GeminiTextClient(
         var lastResult: Result<String> = Result.failure(IllegalStateException("No REST candidate models available"))
         var lastFailureReason: String? = null
 
+        val attachSearch = shouldAttachSearchGrounding(enableSearchGrounding, turnCategory, newPrompt)
         for ((index, candidateModel) in candidateChain.withIndex()) {
             currentCoroutineContext().ensureActive()
 
@@ -307,7 +331,8 @@ class GeminiTextClient(
                 systemPrompt = dynamicSystemPrompt,
                 contentsArray = contentsArray,
                 temperature = targetTemp,
-                maxOutputTokens = turnCategory.maxOutputTokens
+                maxOutputTokens = turnCategory.maxOutputTokens,
+                enableSearchGrounding = attachSearch
             )
 
             var attemptCount = 0
@@ -423,6 +448,7 @@ class GeminiTextClient(
         newPrompt: String,
         relevantMemorySummary: String = "",
         modelName: String = AIModelRegistry.MODEL_GEMINI_2_5_FLASH_REST,
+        enableSearchGrounding: Boolean = false,
         onPartialChunk: (String) -> Unit = {}
     ): Result<String> = withContext(Dispatchers.IO) {
         currentCoroutineContext().ensureActive()
@@ -494,12 +520,14 @@ class GeminiTextClient(
             TurnCategory.SIMPLE_QUESTION, TurnCategory.TECHNICAL_OR_DETAILED -> 0.55
             else -> 0.85
         }
+        val attachSearch = shouldAttachSearchGrounding(enableSearchGrounding, turnCategory, newPrompt)
         val requestBodyJson = buildGenerationPayload(
             candidateModel = modelName,
             systemPrompt = dynamicSystemPrompt,
             contentsArray = contentsArray,
             temperature = targetTemp,
-            maxOutputTokens = turnCategory.maxOutputTokens
+            maxOutputTokens = turnCategory.maxOutputTokens,
+            enableSearchGrounding = attachSearch
         )
 
         val cleanName = modelName.removePrefix("models/")
@@ -641,6 +669,7 @@ class GeminiTextClient(
         recentHistory: List<UnifiedMessage>,
         newPrompt: String,
         relevantMemorySummary: String = "",
+        enableSearchGrounding: Boolean = false,
         onPartialChunk: (String) -> Unit = {}
     ): Result<String> = withContext(Dispatchers.IO) {
         currentCoroutineContext().ensureActive()
@@ -657,6 +686,7 @@ class GeminiTextClient(
                 newPrompt = newPrompt,
                 relevantMemorySummary = relevantMemorySummary,
                 modelName = candidateModel,
+                enableSearchGrounding = enableSearchGrounding,
                 onPartialChunk = { delta ->
                     emittedAnyChunk = true
                     onPartialChunk(delta)

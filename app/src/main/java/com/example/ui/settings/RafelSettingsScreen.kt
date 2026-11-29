@@ -95,14 +95,14 @@ fun RafelSettingsScreen(
     var isAccessibilityOn by remember { mutableStateOf(PermissionHelper.isAccessibilityEnabled(context)) }
     var isNotifAccessOn by remember { mutableStateOf(PermissionHelper.isNotificationAccessGranted(context)) }
     var isBatteryOptimized by remember { mutableStateOf(PermissionHelper.isBatteryOptimizationIgnored(context)) }
-    var permissionsList by remember { mutableStateOf(PermissionHelper.getAll10Permissions(context)) }
+    var permissionsList by remember { mutableStateOf(PermissionHelper.getAllPermissions(context)) }
 
     fun refreshAll() {
         isFloatingActive = RafelFloatingService.isRunning(context) && PermissionHelper.isOverlayGranted(context)
         isAccessibilityOn = PermissionHelper.isAccessibilityEnabled(context)
         isNotifAccessOn = PermissionHelper.isNotificationAccessGranted(context)
         isBatteryOptimized = PermissionHelper.isBatteryOptimizationIgnored(context)
-        permissionsList = PermissionHelper.getAll10Permissions(context)
+        permissionsList = PermissionHelper.getAllPermissions(context)
     }
 
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -779,6 +779,125 @@ private fun MainSettingsList(
                     Switch(
                         checked = isFloatingActive,
                         onCheckedChange = { onToggleFloating(it) },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.Black,
+                            checkedTrackColor = SettingsGold,
+                            uncheckedTrackColor = Color.White.copy(alpha = 0.15f)
+                        )
+                    )
+                }
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.08f), modifier = Modifier.padding(vertical = 8.dp))
+
+                // Live Web Search Grounding Toggle (Default: ON)
+                var isSearchGroundingEnabled by remember {
+                    mutableStateOf(VoiceConfig.isGoogleSearchGroundingEnabled(context))
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(SettingsGold.copy(alpha = 0.15f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Public,
+                            contentDescription = "Live Web Search Grounding",
+                            tint = SettingsAmber,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Live Web Search Grounding",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp
+                        )
+                        Text(
+                            text = if (isSearchGroundingEnabled) {
+                                "Real-time Google Search active for live facts, weather & scores"
+                            } else {
+                                "Disabled: Uses model knowledge only"
+                            },
+                            color = Color.White.copy(alpha = 0.65f),
+                            fontSize = 12.sp
+                        )
+                    }
+                    Switch(
+                        checked = isSearchGroundingEnabled,
+                        onCheckedChange = { enabled ->
+                            isSearchGroundingEnabled = enabled
+                            VoiceConfig.setGoogleSearchGroundingEnabled(context, enabled)
+                        },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("google_search_grounding_switch"),
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.Black,
+                            checkedTrackColor = SettingsGold,
+                            uncheckedTrackColor = Color.White.copy(alpha = 0.15f)
+                        )
+                    )
+                }
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.08f), modifier = Modifier.padding(vertical = 8.dp))
+
+                // Hands-Free "Hey Rafel" Wake Word Mode (Default: OFF)
+                var isWakeWordEnabled by remember {
+                    mutableStateOf(VoiceConfig.isWakeWordEnabled(context))
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(SettingsGold.copy(alpha = 0.15f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.GraphicEq,
+                            contentDescription = "Hands-Free Wake Word Mode",
+                            tint = SettingsAmber,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Hands-Free \"Hey Rafel\" Mode",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp
+                        )
+                        Text(
+                            text = if (isWakeWordEnabled) {
+                                "Standby listens for \"Hey Rafel\" / \"राफेल\" when mic is paused"
+                            } else {
+                                "Disabled (recommended for lowest battery use)"
+                            },
+                            color = Color.White.copy(alpha = 0.65f),
+                            fontSize = 12.sp
+                        )
+                    }
+                    Switch(
+                        checked = isWakeWordEnabled,
+                        onCheckedChange = { enabled ->
+                            isWakeWordEnabled = enabled
+                            VoiceConfig.setWakeWordEnabled(context, enabled)
+                            RafelForegroundService.activeService?.setWakeWordModeEnabled(enabled)
+                        },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("wake_word_switch"),
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.Black,
                             checkedTrackColor = SettingsGold,
