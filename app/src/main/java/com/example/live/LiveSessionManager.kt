@@ -818,6 +818,159 @@ class LiveSessionManager(
                     }
                 }
             })
+            add(buildJsonObject {
+                put("name", "saveUserRule")
+                put("description", "Save a persistent custom behavioral rule for Rafel (e.g., 'Ab se hamesha chhote jawab do', 'Mujhe Sir bulao'). Never overrides safety or permissions.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("ruleText") { put("type", "STRING") }
+                        putJsonObject("category") { put("type", "STRING") }
+                    }
+                    putJsonArray("required") { add("ruleText") }
+                }
+            })
+            add(buildJsonObject {
+                put("name", "listUserRules")
+                put("description", "List all saved custom user behavioral rules.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {}
+                }
+            })
+            add(buildJsonObject {
+                put("name", "deleteUserRule")
+                put("description", "Delete a custom user rule by its ID number or matching text.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("queryOrId") { put("type", "STRING") }
+                    }
+                    putJsonArray("required") { add("queryOrId") }
+                }
+            })
+            add(buildJsonObject {
+                put("name", "runMacro")
+                put("description", "Execute a multi-step UI automation macro playbook (e.g., 'WhatsApp Status Check', 'YouTube Shorts', 'Instagram Reels', 'Battery Settings').")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("macroName") { put("type", "STRING") }
+                    }
+                    putJsonArray("required") { add("macroName") }
+                }
+            })
+            add(buildJsonObject {
+                put("name", "scanQrBarcode")
+                put("description", "Activate live ML Kit QR and Barcode scanner via the camera to read UPI payment links, URLs, Wi-Fi QR codes, or barcodes.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {}
+                }
+            })
+            add(buildJsonObject {
+                put("name", "flipCamera")
+                put("description", "Flip the live camera vision lens between back (rear) and front (selfie) camera.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {}
+                }
+            })
+            add(buildJsonObject {
+                put("name", "playMusicVibe")
+                put("description", "Launch curated music vibe playlist: 'chill', 'gym', 'party', 'romantic', 'sad', 'study', or 'favourite'.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("vibe") {
+                            put("type", "STRING")
+                            put("description", "One of: chill, gym, party, romantic, sad, study, favourite")
+                        }
+                    }
+                    putJsonArray("required") { add("vibe") }
+                }
+            })
+            add(buildJsonObject {
+                put("name", "showWhiteboard")
+                put("description", "Populate the Study Whiteboard with a structured topic title, summary, and numbered step-by-step explanation cards.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("topic") { put("type", "STRING") }
+                        putJsonObject("summary") { put("type", "STRING") }
+                        putJsonObject("steps") {
+                            put("type", "ARRAY")
+                            putJsonObject("items") { put("type", "STRING") }
+                        }
+                    }
+                    putJsonArray("required") { add("topic") }
+                }
+            })
+            add(buildJsonObject {
+                put("name", "scheduleDailyTask")
+                put("description", "Schedule a daily recurring task, reminder, briefing, or routine at hour (0-23) and minute (0-59).")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("title") { put("type", "STRING") }
+                        putJsonObject("hour") { put("type", "INTEGER") }
+                        putJsonObject("minute") { put("type", "INTEGER") }
+                        putJsonObject("actionType") {
+                            put("type", "STRING")
+                            put("description", "NOTIFICATION, DAILY_BRIEFING, or ROUTINE")
+                        }
+                        putJsonObject("actionPayload") { put("type", "STRING") }
+                    }
+                    putJsonArray("required") { add("title"); add("hour") }
+                }
+            })
+            add(buildJsonObject {
+                put("name", "openInBrowser")
+                put("description", "Open a URL or web search inside Rafel's built-in In-App Mini Browser.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("url") { put("type", "STRING") }
+                    }
+                    putJsonArray("required") { add("url") }
+                }
+            })
+            add(buildJsonObject {
+                put("name", "configureAutoReply")
+                put("description", "Configure WhatsApp/messaging auto-reply mode: 'off', 'driving', 'busy', or 'custom', with optional customMessage and skipGroups boolean.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("mode") {
+                            put("type", "STRING")
+                            put("description", "One of: off, driving, busy, custom")
+                        }
+                        putJsonObject("customMessage") { put("type", "STRING") }
+                        putJsonObject("skipGroups") { put("type", "BOOLEAN") }
+                    }
+                    putJsonArray("required") { add("mode") }
+                }
+            })
+            add(buildJsonObject {
+                put("name", "summarizeGroupMessages")
+                put("description", "Summarize recent unread WhatsApp/messaging group notifications into a concise digest.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("groupName") { put("type", "STRING") }
+                    }
+                }
+            })
+            add(buildJsonObject {
+                put("name", "triggerSos")
+                put("description", "ONLY on explicit emergency SOS user request ('Emergency SOS bhejo', 'Send SOS'): send location-enriched emergency alert to trusted SOS contacts.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("customNote") { put("type", "STRING") }
+                    }
+                }
+            })
         }
     }
 
@@ -1169,26 +1322,39 @@ class LiveSessionManager(
             com.example.voice.VoiceBehaviorSettings.VOICE_DELIVERY_DIRECTIVE + "\n\n" + """
 PHONE TOOLS (SILENT & NATURAL):
 - Default to normal conversation. Greetings or casual talk ("Hello", "Hi", "Hey Rafel", "Hello Rahul", "Kya haal hai") NEVER call any tool—"Hello" never means "Call".
-- Only call tools on an explicit action verb: `searchAndCallContact` (call/phone lagao), `openApp` (open/kholo), `sendWhatsAppMessage` (WhatsApp bhejo), `composeMessage` (Instagram/Telegram/Messenger/Signal/SMS draft), `readRecentMessages`, `explainMessage`, `sendSms`, `describeScreen`, `setAlarm`, `setTimer`, `toggleDeviceSetting`, `controlMedia`, `getDeviceStatus`, `saveNote`, `getNotes`, `setReminder`, `readScreenText`, `accessibilityGesture`, `getRecentCalls`, `startCameraVision`, `stopCameraVision`, `captureCameraSnapshot`, `announceIncomingCall`, `handleIncomingCallAction`, `setDrivingMode`, `runRoutine`, `getDailyBriefing`, `deepLinkAction`, `readClipboard`, `writeClipboard`, `logExpense`, `getExpenseSummary`.
+- Only call tools on an explicit action verb: `searchAndCallContact` (call/phone lagao), `openApp` (open/kholo), `sendWhatsAppMessage` (WhatsApp bhejo), `composeMessage` (Instagram/Telegram/Messenger/Signal/SMS draft), `readRecentMessages`, `explainMessage`, `sendSms`, `describeScreen`, `setAlarm`, `setTimer`, `toggleDeviceSetting`, `controlMedia`, `getDeviceStatus`, `saveNote`, `getNotes`, `setReminder`, `readScreenText`, `accessibilityGesture`, `getRecentCalls`, `startCameraVision`, `stopCameraVision`, `captureCameraSnapshot`, `announceIncomingCall`, `handleIncomingCallAction`, `setDrivingMode`, `runRoutine`, `getDailyBriefing`, `deepLinkAction`, `readClipboard`, `writeClipboard`, `logExpense`, `getExpenseSummary`, `saveUserRule`, `listUserRules`, `deleteUserRule`, `runMacro`, `scanQrBarcode`, `flipCamera`, `playMusicVibe`, `showWhiteboard`, `scheduleDailyTask`, `openInBrowser`, `configureAutoReply`, `summarizeGroupMessages`, `triggerSos` (ONLY on explicit emergency SOS command).
 - Follow-up context: When user says "usi ko" / "usko" / "him" / "her" / "them" right after checking recent calls or messaging/calling someone, use that contact name (or pass the pronoun so the phone controller resolves it).
 - Execute tools silently without announcing your plan. Never invent phone numbers or dial 121; always pass the exact spoken `contactName`.
 - After a tool returns, reply casually and truthfully like a friend in 1 short sentence:
   * `openApp` SUCCESS -> "[App] khol diya!" | NOT_INSTALLED -> tell them it's not installed and they can grab it from Play Store (don't blame a technical error).
   * `searchAndCallContact` SUCCESS -> casually confirm the dialer/call is up | AMBIGUOUS -> ask which contact | NOT_FOUND -> say you couldn't find that contact.
   * `sendWhatsAppMessage` SUCCESS -> say WhatsApp khul gaya hai aur message ready hai, bas Send daba dena (never claim it's already sent) | NOT_INSTALLED -> say WhatsApp isn't installed.
-  * Other tools (camera vision, incoming call actions, driving mode, `runRoutine`, `getDailyBriefing`, `deepLinkAction`, clipboard, expense tracker, alarms, timers, reminders, notes, settings) -> reply naturally and truthfully based on the returned result; when translating/rewriting clipboard text, read it first with `readClipboard` then copy result with `writeClipboard`.
+  * Other tools (camera vision, QR scan, camera flip, custom user rules, UI macros, music vibes, study whiteboard, daily scheduled tasks, mini browser, auto-reply, group digest, SOS, incoming call actions, driving mode, routines, briefing, deep-links, clipboard, expenses, alarms, timers, reminders, notes, settings) -> reply naturally and truthfully based on the returned result.
         """.trimIndent()
 
         val memoryContext = com.example.conversation.RafelConversationManager.getInstance(context).formatVoiceHistoryContext(limit = 10)
-        val finalSystemPrompt = if (memoryContext.isNotBlank()) {
-            "$systemPrompt\n\n$memoryContext"
-        } else {
-            systemPrompt
+        val userRulesContext = com.example.memory.UserRuleManager.getInstance(context).formatActiveRulesPrompt()
+        val userDisplayName = VoiceConfig.getUserName(context)
+        val personaStyle = VoiceConfig.getPersonaStyle(context)
+        val preferredLanguage = VoiceConfig.getPreferredLanguage(context)
+        val profileDirective = buildString {
+            if (userDisplayName.isNotBlank()) append("User's name: $userDisplayName. ")
+            append("Persona tone: $personaStyle. Preferred language: $preferredLanguage.")
         }
 
-        // Sulafat is Gemini 2.5 Native Audio's warmest, sweetest HD female voice;
-        // gracefully fall back to Leda (Youthful) if a legacy Gemini 2.0 model is ever used.
-        val effectiveVoiceName = if (activeModelInUse.contains("2.0")) "Leda" else VoiceConfig.GEMINI_VOICE_NAME
+        val finalSystemPrompt = buildString {
+            append(systemPrompt)
+            append("\n\nUSER PREFERENCES: ").append(profileDirective)
+            if (userRulesContext.isNotBlank()) {
+                append("\n\n").append(userRulesContext)
+            }
+            if (memoryContext.isNotBlank()) {
+                append("\n\n").append(memoryContext)
+            }
+        }
+
+        val selectedVoice = VoiceConfig.getSelectedGeminiVoice(context)
+        val effectiveVoiceName = if (activeModelInUse.contains("2.0")) "Leda" else selectedVoice
         val enableSearchGrounding = !useMinimalSetupFallback &&
             VoiceConfig.isGoogleSearchGroundingEnabled(context) &&
             aiModelManager.healthMonitor.isOnline.value

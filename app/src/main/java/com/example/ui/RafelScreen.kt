@@ -36,15 +36,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ScreenShare
+import androidx.compose.material.icons.automirrored.filled.StopScreenShare
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -125,35 +126,58 @@ fun RafelScreen() {
     val prefs = remember { context.getSharedPreferences("RafelPrefs", Context.MODE_PRIVATE) }
     val isSetupCompleted = prefs.getBoolean("setup_completed", false)
     val navController = rememberNavController()
+    val isSessionUnlocked by com.example.security.SecurityManager.isSessionUnlockedFlow.collectAsState()
+    val appLockEnabled = remember(isSessionUnlocked) {
+        com.example.security.SecurityManager.isAppLockEnabled(context)
+    }
 
-    NavHost(
-        navController = navController,
-        startDestination = if (isSetupCompleted) "home" else "setup"
-    ) {
-        composable("setup") {
-            SetupFlowScreen(
-                onFinish = {
-                    navController.navigate("home") {
-                        popUpTo("setup") { inclusive = true }
+    LaunchedEffect(Unit) {
+        com.example.security.SecurityManager.refreshTouchGuardState(context)
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        NavHost(
+            navController = navController,
+            startDestination = if (isSetupCompleted) "home" else "setup"
+        ) {
+            composable("setup") {
+                SetupFlowScreen(
+                    onFinish = {
+                        navController.navigate("home") {
+                            popUpTo("setup") { inclusive = true }
+                        }
                     }
-                }
-            )
+                )
+            }
+            composable("home") {
+                HomeScreen(
+                    onNavigateToChat = { navController.navigate("chat") },
+                    onNavigateToSettings = { navController.navigate("settings") },
+                    onNavigateToWhiteboard = { navController.navigate("whiteboard") }
+                )
+            }
+            composable("settings") {
+                RafelSettingsScreen(
+                    onNavigateBack = { navController.popBackStack() },
+                    onRelaunchSetup = { navController.navigate("setup") }
+                )
+            }
+            composable("chat") {
+                ChatScreen(
+                    onNavigateBack = { navController.popBackStack() },
+                    onNavigateToWhiteboard = { navController.navigate("whiteboard") }
+                )
+            }
+            composable("whiteboard") {
+                com.example.ui.whiteboard.WhiteboardScreen(
+                    onNavigateBack = { navController.popBackStack() }
+                )
+            }
         }
-        composable("home") {
-            HomeScreen(
-                onNavigateToChat = { navController.navigate("chat") },
-                onNavigateToSettings = { navController.navigate("settings") }
-            )
-        }
-        composable("settings") {
-            RafelSettingsScreen(
-                onNavigateBack = { navController.popBackStack() },
-                onRelaunchSetup = { navController.navigate("setup") }
-            )
-        }
-        composable("chat") {
-            ChatScreen(
-                onNavigateBack = { navController.popBackStack() }
+
+        if (appLockEnabled && !isSessionUnlocked) {
+            com.example.ui.security.AppLockScreen(
+                onUnlocked = { com.example.security.SecurityManager.unlockSession() }
             )
         }
     }
@@ -163,7 +187,8 @@ fun RafelScreen() {
 @Composable
 fun HomeScreen(
     onNavigateToChat: () -> Unit,
-    onNavigateToSettings: () -> Unit
+    onNavigateToSettings: () -> Unit,
+    onNavigateToWhiteboard: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("RafelPrefs", Context.MODE_PRIVATE) }
@@ -171,6 +196,7 @@ fun HomeScreen(
         mutableStateOf(com.example.ai.security.SecureApiKeyStore.getApiKey(context))
     }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var showMusicVibesSheet by remember { mutableStateOf(false) }
 
     // Screen Sharing State & Official MediaProjection Consent Launcher
     val screenManager = remember { com.example.screen.ScreenCaptureManager.getInstance(context) }
@@ -217,11 +243,29 @@ fun HomeScreen(
     val serviceStarted by RafelForegroundService.isServiceRunningFlow.collectAsState()
     val cameraVisionManager = remember { CameraVisionManager.getInstance(context) }
     val isCameraVisionActive by cameraVisionManager.isVisionActiveFlow.collectAsState()
+    val lastScannedQr by cameraVisionManager.lastScannedQrFlow.collectAsState()
+    val isQrScanning by cameraVisionManager.isQrScanningFlow.collectAsState()
     val incomingCallManager = remember { IncomingCallManager.getInstance(context) }
     val incomingCallState by incomingCallManager.incomingCallState.collectAsState()
     val aiModelManager = remember { com.example.ai.router.AIModelManager.getInstance(context) }
     val isNetworkOnline by aiModelManager.healthMonitor.isOnline.collectAsState()
+    val isTouchGuardActive by com.example.security.SecurityManager.isTouchGuardActiveFlow.collectAsState()
+    val reminders by remember { com.example.memory.MemoryManager.getInstance(context).observeReminders() }
+        .collectAsState(initial = emptyList())
+    val scheduledTasks by remember {
+        com.example.memory.RafelMemoryDatabase.getInstance(context).memoryDao().observeScheduledTasks()
+    }.collectAsState(initial = emptyList())
+
     var isDrivingModeEnabled by remember { mutableStateOf(VoiceConfig.isDrivingModeEnabled(context)) }
+    var userName by remember { mutableStateOf(VoiceConfig.getUserName(context)) }
+    var batteryPct by remember {
+        mutableStateOf(
+            runCatching {
+                val bm = context.getSystemService(Context.BATTERY_SERVICE) as? android.os.BatteryManager
+                bm?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 1..100 }
+            }.getOrNull() ?: 100
+        )
+    }
     var isOverlayGranted by remember { mutableStateOf(com.example.util.PermissionHelper.isOverlayGranted(context)) }
     val pendingAction by PhoneControlManager.pendingActionFlow.collectAsState()
     val coroutineScope = rememberCoroutineScope()
@@ -256,6 +300,11 @@ fun HomeScreen(
                 isOverlayGranted = com.example.util.PermissionHelper.isOverlayGranted(context)
                 apiKey = com.example.ai.security.SecureApiKeyStore.getApiKey(context)
                 isDrivingModeEnabled = VoiceConfig.isDrivingModeEnabled(context)
+                userName = VoiceConfig.getUserName(context)
+                val bm = context.getSystemService(Context.BATTERY_SERVICE) as? android.os.BatteryManager
+                bm?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                    ?.takeIf { it in 1..100 }
+                    ?.let { batteryPct = it }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -321,7 +370,7 @@ fun HomeScreen(
                                 )
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        // Online / Disconnected Status Badge
+                        // Online / Offline Compact Status Pill
                         val isOnline = serviceStarted && voiceStateFromService != RafelVoiceState.ERROR
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -335,13 +384,14 @@ fun HomeScreen(
                                     if (isOnline) ColorNeonGreen.copy(alpha = 0.4f) else Color(0xFFFF5252).copy(alpha = 0.4f),
                                     RoundedCornerShape(12.dp)
                                 )
-                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
                         ) {
                             Text(
-                                text = if (isOnline) "ONLINE" else "DISCONNECTED",
+                                text = if (isOnline) "ONLINE" else "OFFLINE",
                                 color = if (isOnline) ColorNeonGreen else Color(0xFFFF8A80),
                                 fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
                             )
                         }
                     }
@@ -350,131 +400,41 @@ fun HomeScreen(
                     containerColor = ColorCanvasDark
                 ),
                 actions = {
-                    // Live Camera Vision toggle button (48.dp minimum touch target)
-                    IconButton(
-                        onClick = {
-                            if (isCameraVisionActive) {
-                                cameraVisionManager.stopCameraVision()
-                                RafelForegroundService.activeService?.updateForegroundServiceTypes()
-                                android.widget.Toast.makeText(context, "Camera Vision stopped", android.widget.Toast.LENGTH_SHORT).show()
-                            } else if (cameraVisionManager.hasCameraPermission()) {
-                                val res = cameraVisionManager.startCameraVision(lifecycleOwner = lifecycleOwner)
-                                RafelForegroundService.activeService?.updateForegroundServiceTypes()
-                                android.widget.Toast.makeText(context, res, android.widget.Toast.LENGTH_SHORT).show()
-                            } else {
-                                cameraPermissionLauncher.launch(android.Manifest.permission.CAMERA)
-                            }
-                        },
-                        modifier = Modifier
-                            .testTag("camera_vision_button")
-                            .size(48.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .background(
-                                    if (isCameraVisionActive) CoreAmberGold.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.06f),
-                                    CircleShape
-                                )
-                                .border(
-                                    1.dp,
-                                    if (isCameraVisionActive) CoreAmberGold else ColorSubtleBorder,
-                                    CircleShape
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = if (isCameraVisionActive) Icons.Default.Videocam else Icons.Default.VideocamOff,
-                                contentDescription = if (isCameraVisionActive) "Stop Camera Vision" else "Start Live Camera Vision",
-                                tint = if (isCameraVisionActive) CoreAmberGold else Color.White.copy(alpha = 0.9f),
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                    }
-
-                    // Screen Share toggle button (48.dp minimum touch target)
-                    IconButton(
-                        onClick = {
-                            if (isScreenSharing) {
-                                pendingScreenShareStart = false
-                                screenManager.stopProjection()
-                                android.widget.Toast.makeText(context, "Screen sharing stopped", android.widget.Toast.LENGTH_SHORT).show()
-                            } else {
-                                showScreenPrivacyDialog = true
-                            }
-                        },
-                        modifier = Modifier
-                            .testTag("screen_share_button")
-                            .size(48.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .background(
-                                    if (isScreenSharing) ColorNeonCyan.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.06f),
-                                    CircleShape
-                                )
-                                .border(
-                                    1.dp,
-                                    if (isScreenSharing) ColorNeonCyan else ColorSubtleBorder,
-                                    CircleShape
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = if (isScreenSharing) Icons.Default.StopScreenShare else Icons.Default.ScreenShare,
-                                contentDescription = if (isScreenSharing) "Stop Screen Sharing" else "Share Screen with Rafel",
-                                tint = if (isScreenSharing) ColorNeonCyan else Color.White.copy(alpha = 0.9f),
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                    }
-
-                    // Chat quick access button (48.dp minimum touch target)
+                    // Chat quick access button (40.dp circle)
                     IconButton(
                         onClick = onNavigateToChat,
                         modifier = Modifier
                             .testTag("top_chat_button")
-                            .size(48.dp)
+                            .size(40.dp)
+                            .background(Color.White.copy(alpha = 0.06f), CircleShape)
+                            .border(1.dp, ColorSubtleBorder, CircleShape)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .background(Color.White.copy(alpha = 0.06f), CircleShape)
-                                .border(1.dp, ColorSubtleBorder, CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.ChatBubbleOutline,
-                                contentDescription = "Conversation Logs",
-                                tint = Color.White.copy(alpha = 0.9f),
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Default.ChatBubbleOutline,
+                            contentDescription = "Conversation Logs",
+                            tint = Color.White.copy(alpha = 0.9f),
+                            modifier = Modifier.size(19.dp)
+                        )
                     }
 
-                    // Settings button (48.dp minimum touch target)
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    // Settings button (40.dp circle)
                     IconButton(
                         onClick = onNavigateToSettings,
                         modifier = Modifier
                             .testTag("top_settings_button")
-                            .padding(end = 6.dp)
-                            .size(48.dp)
+                            .padding(end = 10.dp)
+                            .size(40.dp)
+                            .background(Color.White.copy(alpha = 0.06f), CircleShape)
+                            .border(1.dp, ColorSubtleBorder, CircleShape)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .background(Color.White.copy(alpha = 0.06f), CircleShape)
-                                .border(1.dp, ColorSubtleBorder, CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Settings,
-                                contentDescription = "Settings",
-                                tint = Color.White.copy(alpha = 0.9f),
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = "Settings",
+                            tint = Color.White.copy(alpha = 0.9f),
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 }
             )
@@ -615,46 +575,95 @@ fun HomeScreen(
                     }
                 }
 
-                // Near Top/Center: Premium status capsule: ● LIVE RAFEL
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
+                // Symmetrical Top Greeting + Compact Context Strip (Time/Greeting + User, Battery/Network, Pending Count)
+                val greetingPrefix = remember {
+                    val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+                    when {
+                        hour < 12 -> "Good Morning"
+                        hour < 17 -> "Good Afternoon"
+                        else -> "Good Evening"
+                    }
+                }
+                val pendingCount = remember(reminders, scheduledTasks) {
+                    reminders.count { !it.isCompleted } + scheduledTasks.count { it.isEnabled }
+                }
+                Surface(
+                    color = ColorGlassSurface,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, ColorGlassBorder),
                     modifier = Modifier
-                        .padding(top = 2.dp, bottom = 4.dp)
-                        .background(
-                            color = ColorGlassSurface,
-                            shape = RoundedCornerShape(22.dp)
-                        )
-                        .border(
-                            BorderStroke(1.dp, ColorGlassBorder),
-                            shape = RoundedCornerShape(22.dp)
-                        )
-                        .padding(horizontal = 18.dp, vertical = 7.dp)
+                        .fillMaxWidth()
+                        .padding(bottom = 4.dp)
+                        .testTag("home_greeting_strip")
                 ) {
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .size(7.5.dp)
-                            .background(
-                                color = if (serviceStarted) ColorNeonGreen else ColorOrangeVibrant,
-                                shape = CircleShape
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (userName.isNotBlank()) "$greetingPrefix, $userName" else "$greetingPrefix!",
+                                color = Color.White,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            .border(
-                                1.dp,
-                                if (serviceStarted) ColorNeonGreen.copy(alpha = 0.5f) else ColorOrangeVibrant.copy(alpha = 0.5f),
-                                CircleShape
+                            Text(
+                                text = if (isCameraVisionActive) {
+                                    "Live Camera Vision Active"
+                                } else if (isDrivingModeEnabled) {
+                                    "Hands-Free Driving Mode"
+                                } else {
+                                    "Battery $batteryPct% • ${if (isNetworkOnline) "Wi-Fi/Data Online" else "Offline Mode"}"
+                                },
+                                color = CoreAmberGold.copy(alpha = 0.82f),
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (isCameraVisionActive) "LIVE CAMERA VISION" else if (isDrivingModeEnabled) "DRIVING MODE" else "LIVE RAFEL",
-                        color = Color.White.copy(alpha = 0.95f),
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 2.2.sp
-                    )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Surface(
+                            onClick = {
+                                coroutineScope.launch {
+                                    val conv = com.example.conversation.RafelConversationManager.getInstance(context)
+                                    val engine = RafelForegroundService.activeToolEngine
+                                        ?: com.example.tools.ToolExecutionEngine(context)
+                                    conv.processUserTextMessage("Aaj ka daily briefing batao", apiKey, engine)
+                                    onNavigateToChat()
+                                }
+                            },
+                            color = CoreAmberGold.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, CoreAmberGold.copy(alpha = 0.4f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.NotificationsNone,
+                                    contentDescription = "Today's Pending Count",
+                                    tint = CoreAmberGold,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = if (pendingCount > 0) "$pendingCount Pending" else "Briefing",
+                                    color = CoreAmberGold,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
                 }
 
-                // Live Camera Vision compact preview card when active
+                // Live Camera Vision compact preview card when active (with Camera Flip + QR Scan controls)
                 AnimatedVisibility(
                     visible = isCameraVisionActive,
                     enter = fadeIn(),
@@ -663,7 +672,7 @@ fun HomeScreen(
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(145.dp)
+                            .height(150.dp)
                             .padding(vertical = 4.dp)
                             .testTag("camera_vision_preview_card"),
                         shape = RoundedCornerShape(16.dp),
@@ -691,28 +700,64 @@ fun HomeScreen(
                                     shape = RoundedCornerShape(10.dp)
                                 ) {
                                     Text(
-                                        text = "● VISION 1 FPS",
+                                        text = if (isQrScanning) "● QR SCANNING" else "● VISION 1 FPS",
                                         color = CoreAmberGold,
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                     )
                                 }
-                                IconButton(
-                                    onClick = {
-                                        cameraVisionManager.stopCameraVision()
-                                        RafelForegroundService.activeService?.updateForegroundServiceTypes()
-                                    },
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .background(Color.Black.copy(alpha = 0.65f), CircleShape)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = "Close Camera Vision",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(16.dp)
-                                    )
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    IconButton(
+                                        onClick = {
+                                            val res = cameraVisionManager.scanQrBarcode(lifecycleOwner = lifecycleOwner)
+                                            android.widget.Toast.makeText(context, res, android.widget.Toast.LENGTH_SHORT).show()
+                                        },
+                                        modifier = Modifier
+                                            .testTag("camera_qr_scan_button")
+                                            .size(36.dp)
+                                            .background(Color.Black.copy(alpha = 0.65f), CircleShape)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.QrCodeScanner,
+                                            contentDescription = "Scan QR or Barcode",
+                                            tint = CoreAmberGold,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            val res = cameraVisionManager.flipCamera(lifecycleOwner = lifecycleOwner)
+                                            android.widget.Toast.makeText(context, res.removePrefix("SUCCESS: "), android.widget.Toast.LENGTH_SHORT).show()
+                                        },
+                                        modifier = Modifier
+                                            .testTag("camera_flip_button")
+                                            .size(36.dp)
+                                            .background(Color.Black.copy(alpha = 0.65f), CircleShape)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Cameraswitch,
+                                            contentDescription = "Flip Camera",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            cameraVisionManager.stopCameraVision()
+                                            RafelForegroundService.activeService?.updateForegroundServiceTypes()
+                                        },
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .background(Color.Black.copy(alpha = 0.65f), CircleShape)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Close Camera Vision",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -786,13 +831,120 @@ fun HomeScreen(
                     )
                 }
 
-                // Quick Mode & Action Strip (Driving Mode, Daily Briefing, Offline Voice)
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                    modifier = Modifier.fillMaxWidth()
+                // Symmetrical 2x2 Quick Action Grid (Camera Vision, Screen Share, Driving Mode, Daily Briefing)
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp)
                 ) {
-                    item {
+                    // Row 1: Camera Vision + Screen Share
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Surface(
+                            onClick = {
+                                if (isCameraVisionActive) {
+                                    cameraVisionManager.stopCameraVision()
+                                    RafelForegroundService.activeService?.updateForegroundServiceTypes()
+                                    android.widget.Toast.makeText(context, "Camera Vision stopped", android.widget.Toast.LENGTH_SHORT).show()
+                                } else if (cameraVisionManager.hasCameraPermission()) {
+                                    val res = cameraVisionManager.startCameraVision(lifecycleOwner = lifecycleOwner)
+                                    RafelForegroundService.activeService?.updateForegroundServiceTypes()
+                                    android.widget.Toast.makeText(context, res, android.widget.Toast.LENGTH_SHORT).show()
+                                } else {
+                                    cameraPermissionLauncher.launch(android.Manifest.permission.CAMERA)
+                                }
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isCameraVisionActive) CoreAmberGold.copy(alpha = 0.22f) else ColorGlassSurface,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isCameraVisionActive) CoreAmberGold else ColorSubtleBorder
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .testTag("camera_vision_button")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isCameraVisionActive) Icons.Default.Videocam else Icons.Default.VideocamOff,
+                                    contentDescription = if (isCameraVisionActive) "Stop Camera Vision" else "Start Live Camera Vision",
+                                    tint = if (isCameraVisionActive) CoreAmberGold else CoreAmberGold.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isCameraVisionActive) "Vision ON" else "Camera Vision",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        Surface(
+                            onClick = {
+                                if (isScreenSharing) {
+                                    pendingScreenShareStart = false
+                                    screenManager.stopProjection()
+                                    android.widget.Toast.makeText(context, "Screen sharing stopped", android.widget.Toast.LENGTH_SHORT).show()
+                                } else {
+                                    showScreenPrivacyDialog = true
+                                }
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isScreenSharing) ColorNeonCyan.copy(alpha = 0.20f) else ColorGlassSurface,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isScreenSharing) ColorNeonCyan else ColorSubtleBorder
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .testTag("screen_share_button")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isScreenSharing) Icons.AutoMirrored.Filled.StopScreenShare else Icons.AutoMirrored.Filled.ScreenShare,
+                                    contentDescription = if (isScreenSharing) "Stop Screen Sharing" else "Share Screen with Rafel",
+                                    tint = if (isScreenSharing) ColorNeonCyan else ColorNeonCyan.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isScreenSharing) "Sharing ON" else "Screen Share",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    // Row 2: Driving Mode + Daily Briefing
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         Surface(
                             onClick = {
                                 val next = !isDrivingModeEnabled
@@ -805,36 +957,42 @@ fun HomeScreen(
                                     android.widget.Toast.LENGTH_SHORT
                                 ).show()
                             },
-                            shape = RoundedCornerShape(18.dp),
-                            color = if (isDrivingModeEnabled) ColorOrangeVibrant.copy(alpha = 0.25f) else ColorGlassSurface,
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isDrivingModeEnabled) ColorOrangeVibrant.copy(alpha = 0.24f) else ColorGlassSurface,
                             border = BorderStroke(
                                 1.dp,
                                 if (isDrivingModeEnabled) ColorOrangeVibrant else ColorSubtleBorder
                             ),
-                            modifier = Modifier.testTag("driving_mode_chip")
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .testTag("driving_mode_chip")
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                horizontalArrangement = Arrangement.Center,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 10.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.DirectionsCar,
                                     contentDescription = "Driving Mode",
-                                    tint = if (isDrivingModeEnabled) CoreAmberGold else Color.White.copy(alpha = 0.8f),
-                                    modifier = Modifier.size(15.dp)
+                                    tint = if (isDrivingModeEnabled) CoreAmberGold else Color.White.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = if (isDrivingModeEnabled) "Driving ON" else "Driving Mode",
                                     color = Color.White,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
-                    }
 
-                    item {
                         Surface(
                             onClick = {
                                 coroutineScope.launch {
@@ -845,76 +1003,167 @@ fun HomeScreen(
                                     onNavigateToChat()
                                 }
                             },
-                            shape = RoundedCornerShape(18.dp),
+                            shape = RoundedCornerShape(14.dp),
                             color = ColorGlassSurface,
                             border = BorderStroke(1.dp, ColorSubtleBorder),
-                            modifier = Modifier.testTag("daily_briefing_chip")
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .testTag("daily_briefing_chip")
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                horizontalArrangement = Arrangement.Center,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 10.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Today,
                                     contentDescription = "Daily Briefing",
                                     tint = ColorNeonCyan,
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = "Daily Briefing",
                                     color = Color.White,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
                     }
 
-                    if (!isNetworkOnline || (serviceStarted && !RafelForegroundService.isLiveConnected())) {
-                        item {
-                            Surface(
-                                onClick = {
-                                    val active = RafelForegroundService.activeService
-                                    if (active != null) {
-                                        active.triggerOfflineVoiceCommand()
-                                    } else {
-                                        android.widget.Toast.makeText(
-                                            context,
-                                            "Start Rafel first to use Offline Voice Mode.",
-                                            android.widget.Toast.LENGTH_SHORT
-                                        ).show()
-                                    }
-                                },
-                                shape = RoundedCornerShape(18.dp),
-                                color = Color(0xFF1A1628),
-                                border = BorderStroke(1.dp, CoreAmberGold.copy(alpha = 0.6f)),
-                                modifier = Modifier.testTag("offline_voice_chip")
+                    // Row 3: Music Vibes + Study Whiteboard
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Surface(
+                            onClick = { showMusicVibesSheet = true },
+                            shape = RoundedCornerShape(14.dp),
+                            color = ColorGlassSurface,
+                            border = BorderStroke(1.dp, ColorSubtleBorder),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .testTag("music_vibes_button")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 10.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.WifiOff,
-                                        contentDescription = "Offline Voice Command",
-                                        tint = CoreAmberGold,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "Offline Voice",
-                                        color = CoreAmberGold,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                Icon(
+                                    imageVector = Icons.Default.MusicNote,
+                                    contentDescription = "Music Vibes",
+                                    tint = CoreAmberGold,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Music Vibes",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        Surface(
+                            onClick = onNavigateToWhiteboard,
+                            shape = RoundedCornerShape(14.dp),
+                            color = ColorGlassSurface,
+                            border = BorderStroke(1.dp, ColorSubtleBorder),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .testTag("whiteboard_button")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Draw,
+                                    contentDescription = "Study Whiteboard",
+                                    tint = ColorNeonCyan,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Whiteboard",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    // Full-width Offline Voice pill when offline/disconnected
+                    if (!isNetworkOnline || (serviceStarted && !RafelForegroundService.isLiveConnected())) {
+                        Surface(
+                            onClick = {
+                                val active = RafelForegroundService.activeService
+                                if (active != null) {
+                                    active.triggerOfflineVoiceCommand()
+                                } else {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "Start Rafel first to use Offline Voice Mode.",
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
                                 }
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xFF1A1628),
+                            border = BorderStroke(1.dp, CoreAmberGold.copy(alpha = 0.6f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(42.dp)
+                                .testTag("offline_voice_chip")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.WifiOff,
+                                    contentDescription = "Offline Voice Command",
+                                    tint = CoreAmberGold,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Offline Voice",
+                                    color = CoreAmberGold,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(6.dp))
 
                 // Pending Action Confirmation Banner
                 AnimatedVisibility(
@@ -1033,7 +1282,132 @@ fun HomeScreen(
                     }
                 )
             }
+
+            // Touch Guard (Pocket Lock) overlay
+            if (isTouchGuardActive) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.82f))
+                        .clickable(enabled = true, onClick = {})
+                        .testTag("touch_guard_overlay"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF130F1C)),
+                        border = BorderStroke(1.2.dp, CoreAmberGold.copy(alpha = 0.6f)),
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier.padding(24.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.TouchApp,
+                                contentDescription = "Touch Guard Active",
+                                tint = CoreAmberGold,
+                                modifier = Modifier.size(34.dp)
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text("Touch Guard Active", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Voice assistant continues running while screen taps are locked.",
+                                color = Color.White.copy(alpha = 0.7f),
+                                fontSize = 12.5.sp
+                            )
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Button(
+                                onClick = { com.example.security.SecurityManager.setTouchGuardEnabled(context, false) },
+                                colors = ButtonDefaults.buttonColors(containerColor = CoreAmberGold, contentColor = Color.Black),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.testTag("touch_guard_unlock_button")
+                            ) {
+                                Text("Unlock Touch Guard", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    if (showMusicVibesSheet) {
+        com.example.ui.components.MusicVibesSheet(
+            onDismiss = { showMusicVibesSheet = false }
+        )
+    }
+
+    lastScannedQr?.let { qr ->
+        AlertDialog(
+            onDismissRequest = { cameraVisionManager.clearLastScannedQr() },
+            containerColor = Color(0xFF130F1C),
+            shape = RoundedCornerShape(20.dp),
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.QrCode2, contentDescription = null, tint = CoreAmberGold, modifier = Modifier.size(22.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("QR / Barcode Detected (${qr.type})", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(qr.displaySummary, color = CoreAmberGold, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text(qr.rawValue, color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp)
+                }
+            },
+            confirmButton = {
+                when (qr.type) {
+                    "URL" -> Button(
+                        onClick = {
+                            if (VoiceConfig.isInAppBrowserEnabled(context)) {
+                                com.example.ui.browser.BrowserActivity.launch(context, qr.rawValue)
+                            } else {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(qr.rawValue)).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    })
+                                }
+                            }
+                            cameraVisionManager.clearLastScannedQr()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = CoreAmberGold, contentColor = Color.Black)
+                    ) {
+                        Text("Open Link", fontWeight = FontWeight.Bold)
+                    }
+                    "UPI" -> Button(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(qr.rawValue)).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                })
+                            }
+                            cameraVisionManager.clearLastScannedQr()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = CoreAmberGold, contentColor = Color.Black)
+                    ) {
+                        Text("Open UPI App", fontWeight = FontWeight.Bold)
+                    }
+                    else -> Button(
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("QR Scan", qr.rawValue))
+                            android.widget.Toast.makeText(context, "Copied QR content", android.widget.Toast.LENGTH_SHORT).show()
+                            cameraVisionManager.clearLastScannedQr()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = CoreAmberGold, contentColor = Color.Black)
+                    ) {
+                        Text("Copy", fontWeight = FontWeight.Bold)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { cameraVisionManager.clearLastScannedQr() }) {
+                    Text("Close", color = Color.White.copy(alpha = 0.75f))
+                }
+            }
+        )
     }
 
     if (showScreenPrivacyDialog) {
@@ -1370,12 +1744,13 @@ private fun VoiceControlSection(
                 letterSpacing = 0.5.sp
             )
         } else {
-            // Active Voice Controls Row
+            // Centered Symmetrical Active Voice Controls Row: [Stop (48.dp)] — [Mic (168.dp × 52.dp)] — [Reconnect (48.dp)]
             Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // 1. Stop button
+                // 1. Stop button (48.dp)
                 IconButton(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1395,13 +1770,13 @@ private fun VoiceControlSection(
                     )
                 }
 
-                // 2. Microphone ON / OFF Toggle Button
+                // 2. Microphone ON / OFF Toggle Button (168.dp × 52.dp)
                 val micActive = !isMicMuted
                 Box(
                     modifier = Modifier
                         .testTag("mic_toggle_button")
+                        .width(168.dp)
                         .height(52.dp)
-                        .widthIn(min = 160.dp)
                         .background(
                             brush = if (micActive) {
                                 Brush.horizontalGradient(
@@ -1461,7 +1836,7 @@ private fun VoiceControlSection(
                     }
                 }
 
-                // 3. Reconnect button
+                // 3. Reconnect button (48.dp)
                 IconButton(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1478,23 +1853,6 @@ private fun VoiceControlSection(
                         contentDescription = "Reconnect Rafel",
                         tint = Color.White.copy(alpha = 0.85f),
                         modifier = Modifier.size(22.dp)
-                    )
-                }
-
-                // 4. Chat conversation access button
-                IconButton(
-                    onClick = onNavigateToChat,
-                    modifier = Modifier
-                        .testTag("chat_button")
-                        .size(48.dp)
-                        .background(Color.White.copy(alpha = 0.08f), CircleShape)
-                        .border(1.dp, ColorSubtleBorder, CircleShape)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.ChatBubbleOutline,
-                        contentDescription = "Conversation Logs",
-                        tint = Color.White.copy(alpha = 0.85f),
-                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -1696,8 +2054,14 @@ private fun StatusProcessingSpinner() {
  * Modern Unified Chat Screen for conversation history and interactive text/voice chat
  */
 @Composable
-fun ChatScreen(onNavigateBack: () -> Unit) {
-    com.example.ui.chat.UnifiedChatScreen(onNavigateBack = onNavigateBack)
+fun ChatScreen(
+    onNavigateBack: () -> Unit,
+    onNavigateToWhiteboard: () -> Unit = {}
+) {
+    com.example.ui.chat.UnifiedChatScreen(
+        onNavigateBack = onNavigateBack,
+        onNavigateToWhiteboard = onNavigateToWhiteboard
+    )
 }
 
 /**

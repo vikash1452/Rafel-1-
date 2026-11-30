@@ -343,6 +343,7 @@ class RafelConversationManager private constructor(private val appContext: Conte
                     history.takeLast(2).joinToString(" ") { it.text }
                 }
                 val relevantMemPrompt = memoryManager.formatRelevantMemoryPrompt(clean, recentTopic)
+                val activeRulesPrompt = buildActiveRulesAndPreferencesPrompt()
                 val textClient = resolveTextClient()
                 val streamingMsgId = UUID.randomUUID().toString()
                 val streamBuffer = StringBuilder()
@@ -361,6 +362,7 @@ class RafelConversationManager private constructor(private val appContext: Conte
                         newPrompt = clean,
                         relevantMemorySummary = relevantMemPrompt,
                         enableSearchGrounding = enableSearchGrounding,
+                        activeRulesPrompt = activeRulesPrompt,
                         onPartialChunk = { delta ->
                             if (delta.isNotEmpty()) {
                                 streamBuffer.append(delta)
@@ -393,7 +395,8 @@ class RafelConversationManager private constructor(private val appContext: Conte
                             recentHistory = history,
                             newPrompt = clean,
                             relevantMemorySummary = relevantMemPrompt,
-                            enableSearchGrounding = enableSearchGrounding
+                            enableSearchGrounding = enableSearchGrounding,
+                            activeRulesPrompt = activeRulesPrompt
                         )
                     }
                 } else {
@@ -402,7 +405,8 @@ class RafelConversationManager private constructor(private val appContext: Conte
                         recentHistory = history,
                         newPrompt = clean,
                         relevantMemorySummary = relevantMemPrompt,
-                        enableSearchGrounding = enableSearchGrounding
+                        enableSearchGrounding = enableSearchGrounding,
+                        activeRulesPrompt = activeRulesPrompt
                     )
                 }
 
@@ -779,7 +783,20 @@ class RafelConversationManager private constructor(private val appContext: Conte
             AssistantIntent.READ_CLIPBOARD,
             AssistantIntent.WRITE_CLIPBOARD,
             AssistantIntent.LOG_EXPENSE,
-            AssistantIntent.EXPENSE_SUMMARY -> true
+            AssistantIntent.EXPENSE_SUMMARY,
+            AssistantIntent.SAVE_USER_RULE,
+            AssistantIntent.LIST_USER_RULES,
+            AssistantIntent.DELETE_USER_RULE,
+            AssistantIntent.RUN_MACRO,
+            AssistantIntent.SCAN_QR_BARCODE,
+            AssistantIntent.FLIP_CAMERA,
+            AssistantIntent.PLAY_MUSIC_VIBE,
+            AssistantIntent.SHOW_WHITEBOARD,
+            AssistantIntent.SCHEDULE_DAILY_TASK,
+            AssistantIntent.OPEN_IN_BROWSER,
+            AssistantIntent.CONFIGURE_AUTO_REPLY,
+            AssistantIntent.SUMMARIZE_GROUP_MESSAGES,
+            AssistantIntent.TRIGGER_SOS -> true
             else -> false
         }
     }
@@ -1046,7 +1063,89 @@ class RafelConversationManager private constructor(private val appContext: Conte
                 val period = intentResult.target ?: "month"
                 Pair("getExpenseSummary", buildJsonObject { put("period", period) })
             }
+            AssistantIntent.SAVE_USER_RULE -> {
+                val ruleText = intentResult.target ?: return null
+                val category = intentResult.secondaryData ?: "general"
+                Pair("saveUserRule", buildJsonObject {
+                    put("ruleText", ruleText)
+                    put("category", category)
+                })
+            }
+            AssistantIntent.LIST_USER_RULES -> {
+                Pair("listUserRules", buildJsonObject {})
+            }
+            AssistantIntent.DELETE_USER_RULE -> {
+                val query = intentResult.target ?: return null
+                Pair("deleteUserRule", buildJsonObject { put("queryOrId", query) })
+            }
+            AssistantIntent.RUN_MACRO -> {
+                val macroName = intentResult.target ?: return null
+                Pair("runMacro", buildJsonObject { put("macroName", macroName) })
+            }
+            AssistantIntent.SCAN_QR_BARCODE -> {
+                Pair("scanQrBarcode", buildJsonObject {})
+            }
+            AssistantIntent.FLIP_CAMERA -> {
+                Pair("flipCamera", buildJsonObject {})
+            }
+            AssistantIntent.PLAY_MUSIC_VIBE -> {
+                val vibe = intentResult.target ?: "chill"
+                Pair("playMusicVibe", buildJsonObject { put("vibe", vibe) })
+            }
+            AssistantIntent.SHOW_WHITEBOARD -> {
+                val topic = intentResult.target ?: "Study Whiteboard"
+                Pair("showWhiteboard", buildJsonObject {
+                    put("topic", topic)
+                    put("summary", intentResult.secondaryData ?: "")
+                })
+            }
+            AssistantIntent.SCHEDULE_DAILY_TASK -> {
+                val timeParts = (intentResult.target ?: "08:00").split(":")
+                val hour = timeParts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 23) ?: 8
+                val minute = timeParts.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: 0
+                val metaParts = (intentResult.secondaryData ?: "NOTIFICATION:::Daily Task").split(":::", limit = 2)
+                val actionType = metaParts.getOrNull(0)?.ifBlank { "NOTIFICATION" } ?: "NOTIFICATION"
+                val title = metaParts.getOrNull(1)?.ifBlank { "Daily Task" } ?: "Daily Task"
+                Pair("scheduleDailyTask", buildJsonObject {
+                    put("title", title)
+                    put("hour", hour)
+                    put("minute", minute)
+                    put("actionType", actionType)
+                })
+            }
+            AssistantIntent.OPEN_IN_BROWSER -> {
+                val url = intentResult.target ?: "https://www.google.com"
+                Pair("openInBrowser", buildJsonObject { put("url", url) })
+            }
+            AssistantIntent.CONFIGURE_AUTO_REPLY -> {
+                val mode = intentResult.target ?: "custom"
+                Pair("configureAutoReply", buildJsonObject { put("mode", mode) })
+            }
+            AssistantIntent.SUMMARIZE_GROUP_MESSAGES -> {
+                Pair("summarizeGroupMessages", buildJsonObject {
+                    if (!intentResult.target.isNullOrBlank()) {
+                        put("groupName", intentResult.target)
+                    }
+                })
+            }
+            AssistantIntent.TRIGGER_SOS -> {
+                Pair("triggerSos", buildJsonObject {})
+            }
             else -> null
+        }
+    }
+
+    private fun buildActiveRulesAndPreferencesPrompt(): String {
+        val rulesPrompt = com.example.memory.UserRuleManager.getInstance(appContext).formatActiveRulesPrompt()
+        val userName = VoiceConfig.getUserName(appContext)
+        val persona = VoiceConfig.getPersonaStyle(appContext)
+        val language = VoiceConfig.getPreferredLanguage(appContext)
+        return buildString {
+            if (userName.isNotBlank()) append("User name: $userName. ")
+            append("Tone: $persona. Language preference: $language.")
+            if (rulesPrompt.isNotBlank()) {
+                append("\n").append(rulesPrompt)
+            }
         }
     }
 
@@ -1087,7 +1186,20 @@ class RafelConversationManager private constructor(private val appContext: Conte
             AssistantIntent.DEEP_LINK_ACTION,
             AssistantIntent.WRITE_CLIPBOARD,
             AssistantIntent.LOG_EXPENSE,
-            AssistantIntent.EXPENSE_SUMMARY -> execResult.removePrefix("SUCCESS: ")
+            AssistantIntent.EXPENSE_SUMMARY,
+            AssistantIntent.SAVE_USER_RULE,
+            AssistantIntent.LIST_USER_RULES,
+            AssistantIntent.DELETE_USER_RULE,
+            AssistantIntent.RUN_MACRO,
+            AssistantIntent.SCAN_QR_BARCODE,
+            AssistantIntent.FLIP_CAMERA,
+            AssistantIntent.PLAY_MUSIC_VIBE,
+            AssistantIntent.SHOW_WHITEBOARD,
+            AssistantIntent.SCHEDULE_DAILY_TASK,
+            AssistantIntent.OPEN_IN_BROWSER,
+            AssistantIntent.CONFIGURE_AUTO_REPLY,
+            AssistantIntent.SUMMARIZE_GROUP_MESSAGES,
+            AssistantIntent.TRIGGER_SOS -> execResult.removePrefix("SUCCESS: ")
             AssistantIntent.READ_CLIPBOARD -> execResult
                 .removePrefix("CLIPBOARD_TEXT: ")
                 .removePrefix("CLIPBOARD_EMPTY: ")

@@ -51,6 +51,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.BuildConfig
@@ -338,7 +339,7 @@ private fun Step1ConnectBrain(onNext: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 24.dp),
+            .padding(horizontal = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Column(
@@ -403,7 +404,7 @@ private fun Step1ConnectBrain(onNext: () -> Unit) {
                 shape = RoundedCornerShape(16.dp)
             ) {
                 Column(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
@@ -454,7 +455,7 @@ private fun Step1ConnectBrain(onNext: () -> Unit) {
                 onClick = { openGeminiApiKeyInChrome(context) },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 48.dp)
+                    .height(48.dp)
                     .testTag("free_key_button"),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = SetupAmber),
                 border = androidx.compose.foundation.BorderStroke(1.dp, SetupAmber.copy(alpha = 0.5f)),
@@ -488,7 +489,7 @@ private fun Step1ConnectBrain(onNext: () -> Unit) {
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Status Card (Below Free Gemini Key Guide)
+            // Status Card (Below Free Gemini Key Guide) with symmetrical 50/50 Paste + Test row
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -497,7 +498,7 @@ private fun Step1ConnectBrain(onNext: () -> Unit) {
                 colors = CardDefaults.cardColors(containerColor = SetupCardBg),
                 shape = RoundedCornerShape(16.dp)
             ) {
-                Column(modifier = Modifier.padding(18.dp)) {
+                Column(modifier = Modifier.padding(16.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -527,7 +528,7 @@ private fun Step1ConnectBrain(onNext: () -> Unit) {
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
 
                     // Input Field
                     OutlinedTextField(
@@ -563,21 +564,14 @@ private fun Step1ConnectBrain(onNext: () -> Unit) {
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done)
                     )
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
 
-                    // 1-Tap Paste karo row inside AI Connection Status card
+                    // Symmetrical 50/50 Paste karo + Test Connection Row inside AI Connection Status card
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "Key copy karke 1-tap me paste karo",
-                            fontSize = 11.5.sp,
-                            color = Color.White.copy(alpha = 0.55f),
-                            modifier = Modifier.weight(1f)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
                         OutlinedButton(
                             onClick = {
                                 val pasted = readTrimmedClipboardText(context)
@@ -591,12 +585,13 @@ private fun Step1ConnectBrain(onNext: () -> Unit) {
                                 }
                             },
                             modifier = Modifier
-                                .heightIn(min = 48.dp)
+                                .weight(1f)
+                                .height(48.dp)
                                 .testTag("paste_api_key_button"),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = SetupAmber),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, SetupAmber.copy(alpha = 0.45f))
+                            border = androidx.compose.foundation.BorderStroke(1.dp, SetupAmber.copy(alpha = 0.5f))
                         ) {
                             Icon(
                                 imageVector = Icons.Default.ContentPaste,
@@ -607,65 +602,81 @@ private fun Step1ConnectBrain(onNext: () -> Unit) {
                             Text(
                                 text = "Paste karo",
                                 fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                if (apiKeyInput.isBlank()) {
+                                    testStatus = "Please enter an API key first."
+                                    return@OutlinedButton
+                                }
+                                isTesting = true
+                                testStatus = "Testing connection to Gemini..."
+                                coroutineScope.launch {
+                                    val isValid = testGeminiKey(apiKeyInput)
+                                    isTesting = false
+                                    testStatus = if (isValid) {
+                                        "✓ Verified! Gemini connection active & ready."
+                                    } else {
+                                        "⚠️ Unable to verify key. Please check the API key."
+                                    }
+                                }
+                            },
+                            enabled = !isTesting && hasKey,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("test_connection_button"),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = SetupAmber),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, SetupAmber.copy(alpha = 0.5f)),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            if (isTesting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(15.dp),
+                                    color = SetupAmber,
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Testing...",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Bolt,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = "Test Connection",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
 
                     if (testStatus != null) {
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
                         Text(
                             text = testStatus ?: "",
-                            fontSize = 13.sp,
+                            fontSize = 12.5.sp,
                             color = if (testStatus!!.startsWith("✓")) SetupGreen else SetupOrange,
                             fontWeight = FontWeight.Medium
                         )
                     }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Test Connection Button
-            OutlinedButton(
-                onClick = {
-                    if (apiKeyInput.isBlank()) {
-                        testStatus = "Please enter an API key first."
-                        return@OutlinedButton
-                    }
-                    isTesting = true
-                    testStatus = "Testing connection to Gemini..."
-                    coroutineScope.launch {
-                        val isValid = testGeminiKey(apiKeyInput)
-                        isTesting = false
-                        testStatus = if (isValid) {
-                            "✓ Verified! Gemini connection active & ready."
-                        } else {
-                            "⚠️ Unable to verify key. Please check the API key."
-                        }
-                    }
-                },
-                enabled = !isTesting && hasKey,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .testTag("test_connection_button"),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = SetupAmber),
-                border = androidx.compose.foundation.BorderStroke(1.dp, SetupAmber.copy(alpha = 0.5f)),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                if (isTesting) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        color = SetupAmber,
-                        strokeWidth = 2.dp
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Testing...")
-                } else {
-                    Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Test Connection")
                 }
             }
 

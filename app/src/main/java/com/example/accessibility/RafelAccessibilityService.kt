@@ -62,6 +62,46 @@ class RafelAccessibilityService : AccessibilityService() {
             return false
         }
 
+        fun hasTextOnScreen(text: String): Boolean {
+            val inst = instance ?: return false
+            val root = inst.rootInActiveWindow ?: return false
+            val matches = root.findAccessibilityNodeInfosByText(text)
+            if (matches.any { it.isVisibleToUser }) return true
+            val visibleDump = extractTextFromNode(root)
+            return visibleDump.contains(text, ignoreCase = true)
+        }
+
+        suspend fun waitForTextOnScreen(text: String, timeoutMs: Long = 3000L): Boolean {
+            val deadline = System.currentTimeMillis() + timeoutMs.coerceIn(300L, 15000L)
+            while (System.currentTimeMillis() <= deadline) {
+                if (hasTextOnScreen(text)) return true
+                kotlinx.coroutines.delay(250L)
+            }
+            return false
+        }
+
+        fun typeTextOnScreen(text: String): Boolean {
+            val inst = instance ?: return false
+            val root = inst.rootInActiveWindow ?: return false
+            val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                ?: findFirstEditableNode(root, 0)
+                ?: return false
+            val args = android.os.Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+            }
+            return focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        }
+
+        private fun findFirstEditableNode(node: AccessibilityNodeInfo?, depth: Int): AccessibilityNodeInfo? {
+            if (node == null || depth > 25) return null
+            if (node.isEditable && node.isVisibleToUser && !node.isPassword) return node
+            for (i in 0 until node.childCount) {
+                val found = findFirstEditableNode(node.getChild(i), depth + 1)
+                if (found != null) return found
+            }
+            return null
+        }
+
         /**
          * Reads visible text from the active window without MediaProjection,
          * explicitly excluding password fields (`isPassword == true`).

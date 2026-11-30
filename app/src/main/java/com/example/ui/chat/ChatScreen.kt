@@ -15,7 +15,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -39,6 +38,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -69,7 +69,8 @@ private val ColorRafelBorder = Color(0xFF00E5FF).copy(alpha = 0.25f)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun UnifiedChatScreen(
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    onNavigateToWhiteboard: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -221,8 +222,8 @@ fun UnifiedChatScreen(
                         onClick = onNavigateBack,
                         modifier = Modifier
                             .testTag("chat_back_button")
-                            .padding(start = 6.dp)
-                            .size(38.dp)
+                            .padding(start = 10.dp)
+                            .size(40.dp)
                             .background(Color.White.copy(alpha = 0.08f), CircleShape)
                             .border(1.dp, Color.White.copy(alpha = 0.15f), CircleShape)
                     ) {
@@ -230,17 +231,36 @@ fun UnifiedChatScreen(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
                             tint = Color.White,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                     }
                 },
                 actions = {
-                    // Quick Mic toggle button in header
+                    // Quick Whiteboard shortcut button (40.dp)
+                    IconButton(
+                        onClick = onNavigateToWhiteboard,
+                        modifier = Modifier
+                            .testTag("chat_whiteboard_button")
+                            .size(40.dp)
+                            .background(Color.White.copy(alpha = 0.08f), CircleShape)
+                            .border(1.dp, Color.White.copy(alpha = 0.15f), CircleShape)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Draw,
+                            contentDescription = "Open Study Whiteboard",
+                            tint = ColorNeonGold,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(6.dp))
+
+                    // Quick Mic toggle button in header (40.dp)
                     IconButton(
                         onClick = { toggleOrStartVoiceService() },
                         modifier = Modifier
                             .testTag("chat_header_mic_button")
-                            .size(38.dp)
+                            .size(40.dp)
                             .background(
                                 if (serviceActive && !isMicMuted) ColorNeonOrange.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.08f),
                                 CircleShape
@@ -255,19 +275,19 @@ fun UnifiedChatScreen(
                             imageVector = if (serviceActive && !isMicMuted) Icons.Default.Mic else Icons.Default.MicOff,
                             contentDescription = "Toggle Mic",
                             tint = if (serviceActive && !isMicMuted) ColorNeonGold else Color.White.copy(alpha = 0.7f),
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                     }
 
                     Spacer(modifier = Modifier.width(6.dp))
 
-                    // Clear conversation button
+                    // Clear conversation button (40.dp, 10.dp outer margin)
                     IconButton(
                         onClick = { showClearConfirmDialog = true },
                         modifier = Modifier
                             .testTag("chat_clear_button")
-                            .padding(end = 8.dp)
-                            .size(38.dp)
+                            .padding(end = 10.dp)
+                            .size(40.dp)
                             .background(Color.White.copy(alpha = 0.08f), CircleShape)
                             .border(1.dp, Color.White.copy(alpha = 0.15f), CircleShape)
                     ) {
@@ -275,7 +295,7 @@ fun UnifiedChatScreen(
                             imageVector = Icons.Default.DeleteOutline,
                             contentDescription = "Clear Chat",
                             tint = Color.White.copy(alpha = 0.7f),
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                     }
                 },
@@ -311,7 +331,16 @@ fun UnifiedChatScreen(
                         items = messages,
                         key = { it.id }
                     ) { msg ->
-                        MessageBubbleItem(message = msg)
+                        MessageBubbleItem(
+                            message = msg,
+                            onSendToWhiteboard = { text ->
+                                com.example.tools.WhiteboardManager.updateFromRawExplanation(
+                                    topic = "Rafel Explanation",
+                                    explanation = text
+                                )
+                                onNavigateToWhiteboard()
+                            }
+                        )
                     }
 
                     if (isThinking) {
@@ -448,9 +477,16 @@ fun UnifiedChatScreen(
 }
 
 @Composable
-private fun MessageBubbleItem(message: UnifiedMessage) {
+private fun MessageBubbleItem(
+    message: UnifiedMessage,
+    onSendToWhiteboard: (String) -> Unit = {}
+) {
+    val context = LocalContext.current
     val isUser = message.isUser
     val isVoice = message.isVoice
+    val extractedUrl = remember(message.text) {
+        Regex("https?://[^\\s)\"']+").find(message.text)?.value
+    }
 
     val timeFormat = remember { SimpleDateFormat("h:mm a", Locale.getDefault()) }
     val formattedTime = remember(message.timestamp) { timeFormat.format(Date(message.timestamp)) }
@@ -536,15 +572,69 @@ private fun MessageBubbleItem(message: UnifiedMessage) {
                     lineHeight = 20.sp
                 )
 
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(6.dp))
 
-                // Timestamp
-                Text(
-                    text = formattedTime,
-                    color = Color.White.copy(alpha = 0.40f),
-                    fontSize = 10.sp,
-                    modifier = Modifier.align(Alignment.End)
-                )
+                // Assistant quick actions + Timestamp
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (!isUser) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Surface(
+                                onClick = { onSendToWhiteboard(message.text) },
+                                color = ColorNeonGold.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, ColorNeonGold.copy(alpha = 0.35f))
+                            ) {
+                                Text(
+                                    text = "Whiteboard",
+                                    color = ColorNeonGold,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                )
+                            }
+                            if (!extractedUrl.isNullOrBlank()) {
+                                Surface(
+                                    onClick = {
+                                        if (com.example.voice.VoiceConfig.isInAppBrowserEnabled(context)) {
+                                            com.example.ui.browser.BrowserActivity.launch(context, extractedUrl)
+                                        } else {
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(Intent.ACTION_VIEW, android.net.Uri.parse(extractedUrl)).apply {
+                                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    },
+                                    color = ColorNeonCyan.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, ColorNeonCyan.copy(alpha = 0.35f))
+                                ) {
+                                    Text(
+                                        text = "Open Link",
+                                        color = ColorNeonCyan,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.width(1.dp))
+                    }
+
+                    Text(
+                        text = formattedTime,
+                        color = Color.White.copy(alpha = 0.40f),
+                        fontSize = 10.sp
+                    )
+                }
             }
         }
     }
@@ -695,23 +785,46 @@ private fun EmptyConversationPlaceholder(
             "Open WhatsApp"
         )
 
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(horizontal = 4.dp)
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            items(suggestions) { item ->
-                Surface(
-                    onClick = { onSuggestionClicked(item) },
-                    shape = RoundedCornerShape(18.dp),
-                    color = Color(0xFF151022),
-                    border = BorderStroke(1.dp, ColorNeonGold.copy(alpha = 0.3f))
+            suggestions.chunked(2).forEach { rowItems ->
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = item,
-                        color = Color.White.copy(alpha = 0.9f),
-                        fontSize = 12.5.sp,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                    )
+                    rowItems.forEach { item ->
+                        Surface(
+                            onClick = { onSuggestionClicked(item) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xFF151022),
+                            border = BorderStroke(1.dp, ColorNeonGold.copy(alpha = 0.3f)),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 52.dp)
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = item,
+                                    color = Color.White.copy(alpha = 0.9f),
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                    if (rowItems.size == 1) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
                 }
             }
         }
@@ -739,12 +852,12 @@ private fun ChatInputBar(
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Microphone Button
+            // Microphone Button (44.dp)
             IconButton(
                 onClick = onMicClicked,
                 modifier = Modifier
                     .testTag("chat_mic_button")
-                    .size(48.dp)
+                    .size(44.dp)
                     .background(
                         if (isMicActive) {
                             Brush.radialGradient(listOf(ColorNeonOrange, Color(0xFFD84315)))
@@ -763,19 +876,19 @@ private fun ChatInputBar(
                     imageVector = if (isMicActive) Icons.Default.Mic else Icons.Default.MicOff,
                     contentDescription = "Voice Input",
                     tint = if (isMicActive) Color.White else Color.White.copy(alpha = 0.7f),
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(19.dp)
                 )
             }
 
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(8.dp))
 
-            // Camera Snapshot Button
+            // Camera Snapshot Button (44.dp)
             IconButton(
                 onClick = onCameraSnapshotClicked,
                 enabled = !isThinking,
                 modifier = Modifier
                     .testTag("chat_camera_snapshot_button")
-                    .size(48.dp)
+                    .size(44.dp)
                     .background(
                         Brush.linearGradient(listOf(Color(0xFF1E172B), Color(0xFF140F1D))),
                         CircleShape
@@ -790,7 +903,7 @@ private fun ChatInputBar(
                 )
             }
 
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(8.dp))
 
             // Text Input Box
             OutlinedTextField(
@@ -824,7 +937,7 @@ private fun ChatInputBar(
 
             Spacer(modifier = Modifier.width(8.dp))
 
-            // Send Button
+            // Send Button (44.dp)
             val sendEnabled = inputText.isNotBlank() && !isThinking
             IconButton(
                 onClick = onSendClicked,

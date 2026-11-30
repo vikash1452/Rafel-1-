@@ -150,4 +150,60 @@ class MessagingHub(private val context: Context) {
         RafelNotificationListenerService.clearNotifications()
         return "Message notifications cache cleanly clear kar diya gaya hai."
     }
+
+    fun configureAutoReply(
+        mode: String,
+        customMessage: String? = null,
+        skipGroups: Boolean? = null
+    ): String {
+        val manager = AutoReplyManager(context)
+        val parsed = when (mode.trim().lowercase()) {
+            "off", "band", "disable", "stop", "none" -> AutoReplyMode.OFF
+            "driving", "drive", "car", "bike" -> AutoReplyMode.DRIVING
+            "busy", "meeting", "work" -> AutoReplyMode.BUSY
+            "custom", "on", "enable", "start" -> AutoReplyMode.CUSTOM
+            else -> AutoReplyMode.fromId(mode)
+        }
+        manager.setMode(parsed)
+        if (!customMessage.isNullOrBlank()) {
+            manager.setCustomTemplate(customMessage)
+        }
+        if (skipGroups != null) {
+            manager.setSkipGroupsEnabled(skipGroups)
+        }
+        if (parsed == AutoReplyMode.OFF) {
+            return "SUCCESS: WhatsApp/Messages auto-reply band kar diya gaya hai."
+        }
+        val activeTemplate = manager.resolveActiveReplyText()
+        val groupNote = if (manager.isSkipGroupsEnabled()) "Groups ko skip kiya jayega." else "Groups mein bhi auto-reply active hai."
+        val permNote = if (!RafelNotificationListenerService.isNotificationAccessGranted(context)) {
+            " Note: Notification Access enable karna zaroori hai."
+        } else {
+            ""
+        }
+        return "SUCCESS: Auto-reply '${parsed.displayName}' par ON ho gaya. Message: \"$activeTemplate\". $groupNote$permNote"
+    }
+
+    suspend fun summarizeGroupMessages(groupName: String? = null): String = withContext(Dispatchers.IO) {
+        val hasAccess = RafelNotificationListenerService.isNotificationAccessGranted(context)
+        if (!hasAccess) {
+            return@withContext "PERMISSION_REQUIRED: Group messages summarize karne ke liye Settings mein Notification Access enable karein."
+        }
+        val groupMsgs = RafelNotificationListenerService.getGroupMessages(groupQuery = groupName, limit = 25)
+        if (groupMsgs.isEmpty()) {
+            val target = if (groupName.isNullOrBlank()) "kisi bhi group" else "'$groupName' group"
+            return@withContext "EMPTY: Abhi $target ka koi recent unread message notification nahi mila."
+        }
+        val grouped = groupMsgs.groupBy { it.groupTitle?.takeIf { t -> t.isNotBlank() } ?: it.senderName }
+        val sb = StringBuilder()
+        sb.append("Group Summary Digest (${groupMsgs.size} messages across ${grouped.size} group(s)):\n")
+        grouped.entries.take(5).forEach { (grpTitle, msgs) ->
+            val uniqueSenders = msgs.map { it.senderName }.distinct().take(4).joinToString(", ")
+            sb.append("• $grpTitle (${msgs.size} msgs, from: $uniqueSenders):\n")
+            msgs.take(3).forEach { item ->
+                sb.append("   - ${item.senderName}: \"${item.previewText.take(100)}\"\n")
+            }
+        }
+        sb.toString().trim()
+    }
 }

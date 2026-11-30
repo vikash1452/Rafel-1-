@@ -78,6 +78,35 @@ class RafelNotificationListenerService : NotificationListenerService() {
         )
 
         addNotification(item)
+        maybeDispatchAutoReply(notification, item)
+    }
+
+    private fun maybeDispatchAutoReply(notification: Notification, item: IncomingMessageNotification) {
+        try {
+            val autoReplyManager = com.example.messaging.AutoReplyManager(applicationContext)
+            if (!autoReplyManager.shouldAutoReplyTo(item)) return
+            val replyText = autoReplyManager.resolveActiveReplyText()
+            if (replyText.isBlank()) return
+
+            val actions = notification.actions ?: return
+            for (action in actions) {
+                val remoteInputs = action.remoteInputs ?: continue
+                val primaryInput = remoteInputs.firstOrNull { !it.resultKey.isNullOrBlank() } ?: continue
+                val pendingIntent = action.actionIntent ?: continue
+
+                val fillInIntent = Intent()
+                val resultsBundle = Bundle().apply {
+                    putCharSequence(primaryInput.resultKey, replyText)
+                }
+                android.app.RemoteInput.addResultsToIntent(remoteInputs, fillInIntent, resultsBundle)
+                pendingIntent.send(applicationContext, 0, fillInIntent)
+                autoReplyManager.recordAutoReplySent(item)
+                RafelLogger.logDiagnostic("Auto-reply dispatched to ${item.senderName} on ${item.platform.displayName}")
+                return
+            }
+        } catch (e: Exception) {
+            RafelLogger.logError("Auto-reply dispatch failed", e)
+        }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
@@ -170,6 +199,26 @@ class RafelNotificationListenerService : NotificationListenerService() {
                     recentNotifications
                 }
                 return filtered.takeLast(limit).reversed()
+            }
+        }
+
+        fun getGroupMessages(
+            groupQuery: String? = null,
+            limit: Int = 20
+        ): List<IncomingMessageNotification> {
+            synchronized(recentNotifications) {
+                val query = groupQuery?.trim()?.lowercase().orEmpty()
+                val groups = recentNotifications.filter { item ->
+                    val isGroupMsg = item.isGroup || !item.groupTitle.isNullOrBlank()
+                    if (!isGroupMsg) return@filter false
+                    if (query.isBlank()) true
+                    else {
+                        val title = item.groupTitle?.lowercase().orEmpty()
+                        val sender = item.senderName.lowercase()
+                        title.contains(query) || sender.contains(query)
+                    }
+                }
+                return groups.takeLast(limit).reversed()
             }
         }
 

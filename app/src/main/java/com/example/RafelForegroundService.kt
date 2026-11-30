@@ -317,8 +317,8 @@ class RafelForegroundService : Service() {
                 val isSpeaking = _currentState.value == RafelVoiceState.AI_SPEAKING ||
                         playbackManager.isSpeaking()
 
-                // If user starts speaking while AI is speaking -> Instant Barge-in!
-                if (isSpeaking) {
+                // If user starts speaking while AI is speaking -> Instant Barge-in (when enabled in Voice Engine settings)
+                if (isSpeaking && VoiceConfig.isBargeInEnabled(this)) {
                     RafelLogger.logInterruption("Barge-in on speech start! Halting playback.")
                     playbackManager.interruptAndFlush()
                     liveSessionManager.notifyBargeIn()
@@ -383,6 +383,9 @@ class RafelForegroundService : Service() {
                 }
             },
             onBargeInDetected = {
+                if (!VoiceConfig.isBargeInEnabled(this)) {
+                    return@VoiceActivityDetector
+                }
                 android.util.Log.i("RAFEL-DIAGNOSTIC", "BARGE_IN_DETECTED: user interrupted playback")
                 RafelLogger.logInterruption("Instant barge-in detected. Stopping AI voice immediately.")
                 if (::proactiveManager.isInitialized) {
@@ -719,11 +722,27 @@ class RafelForegroundService : Service() {
 
     fun updateWakeWordStandbyState() {
         val detector = wakeWordDetector ?: return
+        val batterySaver = VoiceConfig.isBatterySaverEnabled(this)
+        if (batterySaver) {
+            detector.stopStandbyListening()
+            CameraVisionManager.getInstance(this).stopCameraVision()
+            return
+        }
         val shouldStandby = VoiceConfig.isWakeWordEnabled(this) && _isMicMuted.value
         if (shouldStandby) {
             detector.startStandbyListening()
         } else {
             detector.stopStandbyListening()
+        }
+    }
+
+    fun applyBatterySaverMode(enabled: Boolean) {
+        VoiceConfig.setBatterySaverEnabled(this, enabled)
+        if (enabled) {
+            wakeWordDetector?.stopStandbyListening()
+            CameraVisionManager.getInstance(this).stopCameraVision()
+        } else {
+            updateWakeWordStandbyState()
         }
     }
 

@@ -13,13 +13,18 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         UserMemoryEntity::class,
         NoteEntity::class,
         ReminderEntity::class,
-        ExpenseEntity::class
+        ExpenseEntity::class,
+        RuleEntity::class,
+        ActivityHistoryEntity::class,
+        ScheduledTaskEntity::class,
+        AutoReplyLogEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class RafelMemoryDatabase : RoomDatabase() {
     abstract fun memoryDao(): MemoryDao
+    abstract fun ruleDao(): RuleDao
 
     companion object {
         @Volatile
@@ -132,6 +137,61 @@ abstract class RafelMemoryDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `user_rules` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `ruleText` TEXT NOT NULL,
+                        `category` TEXT NOT NULL DEFAULT 'style',
+                        `isActive` INTEGER NOT NULL DEFAULT 1,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `activity_history` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `toolName` TEXT NOT NULL,
+                        `summary` TEXT NOT NULL,
+                        `status` TEXT NOT NULL DEFAULT 'SUCCESS',
+                        `timestamp` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `scheduled_tasks` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `actionType` TEXT NOT NULL DEFAULT 'briefing',
+                        `actionPayload` TEXT NOT NULL DEFAULT '',
+                        `hour` INTEGER NOT NULL DEFAULT 8,
+                        `minute` INTEGER NOT NULL DEFAULT 0,
+                        `isDaily` INTEGER NOT NULL DEFAULT 1,
+                        `isEnabled` INTEGER NOT NULL DEFAULT 1,
+                        `lastTriggeredAt` INTEGER NOT NULL DEFAULT 0,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `auto_reply_logs` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `platform` TEXT NOT NULL,
+                        `senderName` TEXT NOT NULL,
+                        `replyMode` TEXT NOT NULL,
+                        `repliedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): RafelMemoryDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -139,7 +199,7 @@ abstract class RafelMemoryDatabase : RoomDatabase() {
                     RafelMemoryDatabase::class.java,
                     "rafel_memory.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                 INSTANCE = instance
                 instance

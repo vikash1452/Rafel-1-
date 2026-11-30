@@ -126,4 +126,129 @@ class ReminderScheduler(private val context: Context) {
             .format(Date(resolvedTriggerMs))
         return "SUCCESS: Reminder set for $timeFormatted: \"$cleanTitle\"$schedulingNote."
     }
+
+    suspend fun scheduleRecurringTask(
+        title: String,
+        hour: Int,
+        minute: Int,
+        actionType: String = "briefing",
+        actionPayload: String = "",
+        isDaily: Boolean = true
+    ): com.example.memory.ScheduledTaskEntity? {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isBlank()) return null
+        val safeHour = hour.coerceIn(0, 23)
+        val safeMinute = minute.coerceIn(0, 59)
+        val dao = com.example.memory.RafelMemoryDatabase.getInstance(appContext).memoryDao()
+        val entity = com.example.memory.ScheduledTaskEntity(
+            title = cleanTitle,
+            actionType = actionType.ifBlank { "briefing" },
+            actionPayload = actionPayload.trim(),
+            hour = safeHour,
+            minute = safeMinute,
+            isDaily = isDaily,
+            isEnabled = true
+        )
+        val id = dao.insertScheduledTask(entity)
+        val saved = entity.copy(id = id)
+        scheduleTaskAlarm(saved)
+        return saved
+    }
+
+    fun scheduleTaskAlarm(task: com.example.memory.ScheduledTaskEntity, nowMillis: Long = System.currentTimeMillis()): Long {
+        val nextTrigger = computeNextDailyTriggerMillis(task.hour, task.minute, nowMillis)
+        val intent = Intent(appContext, TaskAlarmReceiver::class.java).apply {
+            putExtra(TaskAlarmReceiver.EXTRA_TASK_ID, task.id)
+            putExtra(TaskAlarmReceiver.EXTRA_TASK_TITLE, task.title)
+            putExtra(TaskAlarmReceiver.EXTRA_TASK_ACTION_TYPE, task.actionType)
+            putExtra(TaskAlarmReceiver.EXTRA_TASK_PAYLOAD, task.actionPayload)
+            putExtra(TaskAlarmReceiver.EXTRA_TASK_IS_DAILY, task.isDaily)
+        }
+        val requestCode = TASK_ALARM_REQUEST_OFFSET + (task.id % 50000).toInt()
+        val pendingIntent = PendingIntent.getBroadcast(
+            appContext,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return nextTrigger
+        try {
+            val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                alarmManager.canScheduleExactAlarms()
+            } else true
+            if (canExact && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextTrigger, pendingIntent)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextTrigger, pendingIntent)
+            } else {
+                alarmManager.set(AlarmManager.RTC_WAKEUP, nextTrigger, pendingIntent)
+            }
+        } catch (se: SecurityException) {
+            RafelLogger.logError("Task alarm exact scheduling blocked, using inexact fallback", se)
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextTrigger, pendingIntent)
+                } else {
+                    alarmManager.set(AlarmManager.RTC_WAKEUP, nextTrigger, pendingIntent)
+                }
+            } catch (_: Exception) {}
+        } catch (e: Exception) {
+            RafelLogger.logError("Task alarm scheduling failed", e)
+        }
+        return nextTrigger
+    }
+
+    fun cancelTaskAlarm(taskId: Long) {
+        val intent = Intent(appContext, TaskAlarmReceiver::class.java)
+        val requestCode = TASK_ALARM_REQUEST_OFFSET + (taskId % 50000).toInt()
+        val pendingIntent = PendingIntent.getBroadcast(
+            appContext,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        if (pendingIntent != null && alarmManager != null) {
+            alarmManager.cancel(pendingIntent)
+            pendingIntent.cancel()
+        }
+    }
+
+    suspend fun toggleScheduledTask(taskId: Long, enabled: Boolean) {
+        val dao = com.example.memory.RafelMemoryDatabase.getInstance(appContext).memoryDao()
+        dao.setScheduledTaskEnabled(taskId, enabled)
+        if (enabled) {
+            dao.getScheduledTaskById(taskId)?.let { scheduleTaskAlarm(it) }
+        } else {
+            cancelTaskAlarm(taskId)
+        }
+    }
+
+    suspend fun deleteScheduledTask(taskId: Long) {
+        cancelTaskAlarm(taskId)
+        val dao = com.example.memory.RafelMemoryDatabase.getInstance(appContext).memoryDao()
+        dao.deleteScheduledTask(taskId)
+    }
+
+    companion object {
+        private const val TASK_ALARM_REQUEST_OFFSET = 55000
+
+        fun computeNextDailyTriggerMillis(
+            hour: Int,
+            minute: Int,
+            nowMillis: Long = System.currentTimeMillis()
+        ): Long {
+            val cal = java.util.Calendar.getInstance().apply {
+                timeInMillis = nowMillis
+                set(java.util.Calendar.HOUR_OF_DAY, hour.coerceIn(0, 23))
+                set(java.util.Calendar.MINUTE, minute.coerceIn(0, 59))
+                set(java.util.Calendar.SECOND, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }
+            if (cal.timeInMillis <= nowMillis) {
+                cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
+            }
+            return cal.timeInMillis
+        }
+    }
 }

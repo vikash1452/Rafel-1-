@@ -166,11 +166,15 @@ Speak like a real, perceptive, articulate young Indian woman having an effortles
         latestUserMessage: String = "",
         recentHistory: List<UnifiedMessage> = emptyList(),
         relevantMemorySummary: String = "",
-        includeVoiceDeliveryRules: Boolean = true
+        includeVoiceDeliveryRules: Boolean = true,
+        activeRulesPrompt: String = ""
     ): String {
         val sb = StringBuilder(SYSTEM_PROMPT)
         if (includeVoiceDeliveryRules) {
             sb.append("\n\n").append(VoiceBehaviorSettings.VOICE_DELIVERY_DIRECTIVE)
+        }
+        if (activeRulesPrompt.isNotBlank()) {
+            sb.append("\n\n").append(activeRulesPrompt)
         }
         if (latestUserMessage.isNotBlank() || recentHistory.isNotEmpty() || relevantMemorySummary.isNotBlank()) {
             val turnGuidance = PersonaSettings.buildDynamicTurnGuidance(
@@ -199,9 +203,13 @@ You are Rafel, a sweet, warm, witty, emotionally expressive young Indian female 
     fun buildFastDynamicSystemInstruction(
         latestUserMessage: String = "",
         recentHistory: List<UnifiedMessage> = emptyList(),
-        relevantMemorySummary: String = ""
+        relevantMemorySummary: String = "",
+        activeRulesPrompt: String = ""
     ): String {
         val sb = StringBuilder(FAST_CONVERSATIONAL_SYSTEM_PROMPT)
+        if (activeRulesPrompt.isNotBlank()) {
+            sb.append("\n").append(activeRulesPrompt)
+        }
         if (relevantMemorySummary.isNotBlank()) {
             sb.append("\nUser memory (use only if directly relevant): ").append(relevantMemorySummary.take(280))
         }

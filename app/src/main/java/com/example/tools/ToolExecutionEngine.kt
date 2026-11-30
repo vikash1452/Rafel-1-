@@ -24,6 +24,10 @@ class ToolExecutionEngine(private val context: Context) {
     val reminderScheduler = ReminderScheduler(context)
     val expenseTracker = ExpenseTracker(context)
     val routineEngine = RoutineEngine(context, phoneControl)
+    val userRuleManager = com.example.memory.UserRuleManager.getInstance(context)
+    val macroEngine = MacroEngine(context)
+    val musicVibesManager = MusicVibesManager(context)
+    private val activityHistory = com.example.memory.ActivityHistoryManager.getInstance(context)
 
     suspend fun execute(
         name: String,
@@ -330,14 +334,128 @@ class ToolExecutionEngine(private val context: Context) {
                     val period = args["period"]?.jsonPrimitive?.content ?: "month"
                     expenseTracker.getExpenseSummary(period)
                 }
+                "saveUserRule" -> {
+                    val ruleText = args["ruleText"]?.jsonPrimitive?.content
+                        ?: turnContext?.transcript
+                        ?: return@withContext "Error: Missing rule text."
+                    val category = args["category"]?.jsonPrimitive?.content ?: "general"
+                    userRuleManager.saveUserRuleTool(ruleText, category)
+                }
+                "listUserRules" -> {
+                    userRuleManager.listUserRulesTool()
+                }
+                "deleteUserRule" -> {
+                    val queryOrId = args["queryOrId"]?.jsonPrimitive?.content
+                        ?: args["id"]?.jsonPrimitive?.content
+                        ?: return@withContext "Error: Missing rule id or text."
+                    userRuleManager.deleteUserRuleTool(queryOrId)
+                }
+                "runMacro" -> {
+                    val macroName = args["macroName"]?.jsonPrimitive?.content
+                        ?: return@withContext "Error: Missing macroName"
+                    macroEngine.runMacroByName(macroName).message
+                }
+                "scanQrBarcode" -> {
+                    CameraVisionManager.getInstance(context).scanQrBarcode()
+                }
+                "flipCamera" -> {
+                    CameraVisionManager.getInstance(context).flipCamera()
+                }
+                "playMusicVibe" -> {
+                    val vibeName = args["vibe"]?.jsonPrimitive?.content ?: "chill"
+                    musicVibesManager.playVibe(vibeName)
+                }
+                "showWhiteboard" -> {
+                    val topic = args["topic"]?.jsonPrimitive?.content ?: "Study Board"
+                    val summary = args["summary"]?.jsonPrimitive?.content ?: ""
+                    val stepsArr = args["steps"]?.jsonArray?.mapIndexedNotNull { idx, el ->
+                        val str = runCatching { el.jsonPrimitive.content }.getOrNull()
+                        str?.takeIf { it.isNotBlank() }?.let {
+                            WhiteboardStep(stepNumber = idx + 1, heading = "Step ${idx + 1}", detail = it)
+                        }
+                    }.orEmpty()
+                    WhiteboardManager.setStructuredContent(
+                        WhiteboardContent(
+                            title = topic,
+                            topic = "Visual Study Sheet",
+                            steps = stepsArr.ifEmpty {
+                                listOf(
+                                    WhiteboardStep(
+                                        stepNumber = 1,
+                                        heading = "Concept Overview",
+                                        detail = summary.ifBlank { "Whiteboard opened for $topic" }
+                                    )
+                                )
+                            },
+                            summaryFormula = summary
+                        )
+                    )
+                    "SUCCESS: Study Whiteboard '$topic' ke saath ready hai. Home screen ya Chat se Whiteboard open karke visual diagram aur notes dekh sakte hain."
+                }
+                "scheduleDailyTask" -> {
+                    val title = args["title"]?.jsonPrimitive?.content
+                        ?: turnContext?.transcript
+                        ?: "Daily Task"
+                    val hour = args["hour"]?.jsonPrimitive?.intOrNull ?: 8
+                    val minute = args["minute"]?.jsonPrimitive?.intOrNull ?: 0
+                    val actionType = args["actionType"]?.jsonPrimitive?.content ?: "briefing"
+                    val payload = args["actionPayload"]?.jsonPrimitive?.content ?: ""
+                    val saved = reminderScheduler.scheduleRecurringTask(
+                        title = title,
+                        hour = hour,
+                        minute = minute,
+                        actionType = actionType,
+                        actionPayload = payload,
+                        isDaily = true
+                    )
+                    if (saved != null) {
+                        "SUCCESS: Daily task '${saved.title}' scheduled for %02d:%02d.".format(saved.hour, saved.minute)
+                    } else {
+                        "ERROR: Could not schedule daily task."
+                    }
+                }
+                "openInBrowser" -> {
+                    val url = args["url"]?.jsonPrimitive?.content
+                        ?: return@withContext "Error: Missing URL"
+                    val launched = com.example.ui.browser.BrowserActivity.launch(context, url)
+                    if (launched) {
+                        "SUCCESS: '$url' Rafel Mini Browser mein open kar diya gaya hai."
+                    } else {
+                        "ERROR: Invalid ya unsupported URL scheme. Sirf http/https links supported hain."
+                    }
+                }
+                "configureAutoReply" -> {
+                    val mode = args["mode"]?.jsonPrimitive?.content ?: "custom"
+                    val customMsg = args["customMessage"]?.jsonPrimitive?.content
+                    val skipGroups = args["skipGroups"]?.jsonPrimitive?.content?.toBooleanStrictOrNull()
+                    messagingHub.configureAutoReply(mode, customMsg, skipGroups)
+                }
+                "summarizeGroupMessages" -> {
+                    val groupName = args["groupName"]?.jsonPrimitive?.content
+                    messagingHub.summarizeGroupMessages(groupName)
+                }
+                "triggerSos" -> {
+                    val customNote = args["customNote"]?.jsonPrimitive?.content
+                    com.example.security.SosManager.triggerSos(context, customNote)
+                }
                 else -> "Error: Tool $name not found."
             }
+            activityHistory.recordToolExecutionAsync(
+                toolName = name,
+                rawResult = result,
+                targetHint = gateDecision.target ?: args.keys.firstOrNull()
+            )
             if (BuildConfig.DEBUG) {
                 android.util.Log.i("RAFEL_MESSAGE_TRACE", "Stage 8: Tool $name execution result returned to Gemini: $result")
             }
             result
         } catch (e: Exception) {
             val err = "Error executing $name: ${e.message}"
+            activityHistory.recordToolExecutionAsync(
+                toolName = name,
+                rawResult = err,
+                targetHint = null
+            )
             android.util.Log.e("RAFEL_MESSAGE_TRACE", "Stage 8 error: $err", e)
             err
         }

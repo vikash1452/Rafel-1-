@@ -1,10 +1,10 @@
 package com.example
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -13,11 +13,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
+import com.example.security.SecurityManager
 import com.example.ui.RafelScreen
 import com.example.ui.theme.MyApplicationTheme
 import com.example.voice.RafelLogger
+import com.example.voice.assistant.RafelAssistActivity
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -34,11 +37,16 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         RafelLogger.logVoiceState(RafelForegroundService.currentState, RafelForegroundService.currentState)
+        SecurityManager.refreshTouchGuardState(this)
+        if (SecurityManager.isAppLockEnabled(this)) {
+            SecurityManager.lockSession(this)
+        }
 
         val prefs = getSharedPreferences("RafelPrefs", MODE_PRIVATE)
         val isSetupCompleted = prefs.getBoolean("setup_completed", false)
         if (isSetupCompleted) {
             checkPermissions()
+            handleAssistIntent(intent)
         }
 
         setContent {
@@ -49,6 +57,23 @@ class MainActivity : ComponentActivity() {
                 ) {
                     RafelScreen()
                 }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleAssistIntent(intent)
+    }
+
+    private fun handleAssistIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(RafelAssistActivity.EXTRA_LAUNCH_ASSIST_VOICE, false) == true) {
+            val service = RafelForegroundService.activeService
+            if (service != null) {
+                service.setMicMuted(false)
+            } else if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                ContextCompat.startForegroundService(this, Intent(this, RafelForegroundService::class.java))
             }
         }
     }
@@ -73,6 +98,9 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         android.util.Log.i("RAFEL-APP", "[APP] Activity backgrounded")
+        if (SecurityManager.isAppLockEnabled(this)) {
+            SecurityManager.lockSession(this)
+        }
         val service = RafelForegroundService.activeService
         if (service != null) {
             android.util.Log.i("RAFEL-APP", "[SERVICE] Foreground service still running")

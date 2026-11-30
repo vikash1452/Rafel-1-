@@ -23,6 +23,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import com.example.voice.RafelLogger
+import com.google.mlkit.vision.barcode.BarcodeScanning
+import com.google.mlkit.vision.common.InputImage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,6 +32,13 @@ import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+
+data class QrScanResult(
+    val rawValue: String,
+    val type: String, // "UPI", "URL", "WIFI", "PHONE", "TEXT"
+    val displaySummary: String,
+    val timestampMs: Long = System.currentTimeMillis()
+)
 
 /**
  * Lightweight CameraX manager for Live Camera Vision (~1 fps throttled JPEG frames)
@@ -53,6 +62,15 @@ class CameraVisionManager private constructor(private val context: Context) {
     private val _lastError = MutableStateFlow<String?>(null)
     val lastErrorFlow: StateFlow<String?> = _lastError.asStateFlow()
 
+    private val _lensFacing = MutableStateFlow(CameraSelector.LENS_FACING_BACK)
+    val lensFacingFlow: StateFlow<Int> = _lensFacing.asStateFlow()
+
+    private val _lastScannedQr = MutableStateFlow<QrScanResult?>(null)
+    val lastScannedQrFlow: StateFlow<QrScanResult?> = _lastScannedQr.asStateFlow()
+
+    private val _isQrScanning = MutableStateFlow(false)
+    val isQrScanningFlow: StateFlow<Boolean> = _isQrScanning.asStateFlow()
+
     @Volatile
     var onFrameCaptured: ((String) -> Unit)? = null
 
@@ -65,6 +83,11 @@ class CameraVisionManager private constructor(private val context: Context) {
     private val lastFrameSentMs = AtomicLong(0L)
     private val pendingOneShot = AtomicBoolean(false)
     private var pendingOneShotCallback: ((String) -> Unit)? = null
+    private val pendingQrScan = AtomicBoolean(false)
+    private var pendingQrCallback: ((QrScanResult) -> Unit)? = null
+    private val barcodeScanner by lazy { BarcodeScanning.getClient() }
+    private var lastBoundLifecycleOwner: LifecycleOwner? = null
+    private var lastBoundPreviewView: PreviewView? = null
 
     private var cameraProvider: ProcessCameraProvider? = null
     private val fallbackLifecycleOwner = ServiceLifecycleOwner()
@@ -147,7 +170,61 @@ class CameraVisionManager private constructor(private val context: Context) {
         return "SNAPSHOT_REQUESTED: Capturing camera frame for visual analysis."
     }
 
+    fun flipCamera(
+        lifecycleOwner: LifecycleOwner? = null,
+        previewView: PreviewView? = null
+    ): String {
+        val nextFacing = if (_lensFacing.value == CameraSelector.LENS_FACING_BACK) {
+            CameraSelector.LENS_FACING_FRONT
+        } else {
+            CameraSelector.LENS_FACING_BACK
+        }
+        _lensFacing.value = nextFacing
+        val label = if (nextFacing == CameraSelector.LENS_FACING_FRONT) "front" else "back"
+        if (_isVisionActive.value && hasCameraPermission()) {
+            val owner = lifecycleOwner ?: lastBoundLifecycleOwner ?: fallbackLifecycleOwner.also { it.start() }
+            val preview = previewView ?: lastBoundPreviewView
+            bindCameraUseCases(owner, preview)
+        }
+        return "SUCCESS: Camera flipped to $label camera."
+    }
+
+    fun clearLastScannedQr() {
+        _lastScannedQr.value = null
+    }
+
+    fun scanQrBarcode(
+        lifecycleOwner: LifecycleOwner? = null,
+        previewView: PreviewView? = null,
+        onDetected: ((QrScanResult) -> Unit)? = null
+    ): String {
+        if (!hasCameraPermission()) {
+            val msg = "PERMISSION_REQUIRED: Camera permission is needed to scan QR/barcodes."
+            _lastError.value = msg
+            return msg
+        }
+        _lastError.value = null
+        _isQrScanning.value = true
+        pendingQrCallback = onDetected
+        pendingQrScan.set(true)
+        if (!_isVisionActive.value) {
+            val owner = lifecycleOwner ?: fallbackLifecycleOwner.also { it.start() }
+            bindCameraUseCases(owner, previewView)
+        } else if (lifecycleOwner != null && previewView != null) {
+            bindCameraUseCases(lifecycleOwner, previewView)
+        }
+        return "QR_SCAN_STARTED: Point your camera at a QR code, barcode, or UPI code."
+    }
+
+    fun cancelQrScan() {
+        pendingQrScan.set(false)
+        pendingQrCallback = null
+        _isQrScanning.value = false
+    }
+
     private fun bindCameraUseCases(lifecycleOwner: LifecycleOwner, previewView: PreviewView?) {
+        lastBoundLifecycleOwner = lifecycleOwner
+        lastBoundPreviewView = previewView
         val providerFuture = try {
             ProcessCameraProvider.getInstance(appContext)
         } catch (e: Exception) {
@@ -172,10 +249,15 @@ class CameraVisionManager private constructor(private val context: Context) {
                         }
                     }
 
-                val selector = if (provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) {
-                    CameraSelector.DEFAULT_BACK_CAMERA
-                } else {
+                val preferredSelector = if (_lensFacing.value == CameraSelector.LENS_FACING_FRONT) {
                     CameraSelector.DEFAULT_FRONT_CAMERA
+                } else {
+                    CameraSelector.DEFAULT_BACK_CAMERA
+                }
+                val selector = when {
+                    provider.hasCamera(preferredSelector) -> preferredSelector
+                    provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) -> CameraSelector.DEFAULT_BACK_CAMERA
+                    else -> CameraSelector.DEFAULT_FRONT_CAMERA
                 }
 
                 if (previewView != null) {
@@ -186,7 +268,7 @@ class CameraVisionManager private constructor(private val context: Context) {
                 } else {
                     provider.bindToLifecycle(lifecycleOwner, selector, imageAnalysis)
                 }
-                RafelLogger.logDiagnostic("CameraVisionManager bound successfully (hasPreview=${previewView != null})")
+                RafelLogger.logDiagnostic("CameraVisionManager bound successfully (hasPreview=${previewView != null}, lensFacing=${_lensFacing.value})")
             } catch (e: Exception) {
                 val err = "Failed to start Camera Vision: ${e.message}"
                 _lastError.value = err
@@ -201,10 +283,12 @@ class CameraVisionManager private constructor(private val context: Context) {
     private fun processImageProxy(imageProxy: ImageProxy) {
         try {
             val isOneShot = pendingOneShot.get()
-            if (!_isVisionActive.value && !isOneShot) return
+            val isQrMode = pendingQrScan.get()
+            if (!_isVisionActive.value && !isOneShot && !isQrMode) return
 
             val now = System.currentTimeMillis()
-            if (!isOneShot && !shouldEmitFrame(now, frameIntervalMs)) {
+            val shouldStreamFrame = _isVisionActive.value && shouldEmitFrame(now, frameIntervalMs)
+            if (!isOneShot && !isQrMode && !shouldStreamFrame) {
                 return
             }
 
@@ -212,32 +296,73 @@ class CameraVisionManager private constructor(private val context: Context) {
             val rotated = rotateBitmapIfNeeded(bitmap, imageProxy.imageInfo.rotationDegrees)
             if (rotated !== bitmap) bitmap.recycle()
 
-            val base64 = encodeBitmapToBase64Jpeg(rotated, maxDim = 640, quality = 70)
-            rotated.recycle()
+            if (isQrMode) {
+                val qrBitmapCopy = rotated.copy(Bitmap.Config.ARGB_8888, false)
+                runMlKitQrScan(qrBitmapCopy)
+            }
 
-            if (base64.isNotEmpty()) {
-                _latestFrameBase64.value = base64
-                _lastFrameTimestampMs.value = now
-                lastFrameSentMs.set(now)
-                onFrameCaptured?.invoke(base64)
+            if (shouldStreamFrame || isOneShot) {
+                val base64 = encodeBitmapToBase64Jpeg(rotated, maxDim = 640, quality = 70)
+                if (base64.isNotEmpty()) {
+                    _latestFrameBase64.value = base64
+                    _lastFrameTimestampMs.value = now
+                    lastFrameSentMs.set(now)
+                    onFrameCaptured?.invoke(base64)
 
-                if (pendingOneShot.compareAndSet(true, false)) {
-                    pendingOneShotCallback?.invoke(base64)
-                    pendingOneShotCallback = null
-                    if (!_isVisionActive.value) {
-                        mainHandler.post {
-                            try {
-                                cameraProvider?.unbindAll()
-                            } catch (_: Exception) {}
-                            fallbackLifecycleOwner.stop()
+                    if (pendingOneShot.compareAndSet(true, false)) {
+                        pendingOneShotCallback?.invoke(base64)
+                        pendingOneShotCallback = null
+                        if (!_isVisionActive.value && !pendingQrScan.get()) {
+                            mainHandler.post {
+                                try {
+                                    cameraProvider?.unbindAll()
+                                } catch (_: Exception) {}
+                                fallbackLifecycleOwner.stop()
+                            }
                         }
                     }
                 }
             }
+            rotated.recycle()
         } catch (e: Exception) {
             RafelLogger.logDiagnostic("CameraVision frame error: ${e.message}")
         } finally {
             imageProxy.close()
+        }
+    }
+
+    private fun runMlKitQrScan(bitmap: Bitmap) {
+        try {
+            val image = InputImage.fromBitmap(bitmap, 0)
+            barcodeScanner.process(image)
+                .addOnSuccessListener { barcodes ->
+                    val raw = barcodes.firstOrNull { !it.rawValue.isNullOrBlank() }?.rawValue?.trim()
+                    if (!raw.isNullOrBlank() && pendingQrScan.compareAndSet(true, false)) {
+                        val parsed = parseQrPayload(raw)
+                        _lastScannedQr.value = parsed
+                        _isQrScanning.value = false
+                        pendingQrCallback?.invoke(parsed)
+                        pendingQrCallback = null
+                        if (!_isVisionActive.value) {
+                            mainHandler.post {
+                                try {
+                                    cameraProvider?.unbindAll()
+                                } catch (_: Exception) {}
+                                fallbackLifecycleOwner.stop()
+                            }
+                        }
+                    }
+                }
+                .addOnCompleteListener {
+                    try {
+                        bitmap.recycle()
+                    } catch (_: Exception) {}
+                }
+        } catch (e: Exception) {
+            RafelLogger.logDiagnostic("ML Kit barcode scan error: ${e.message}")
+            try {
+                bitmap.recycle()
+            } catch (_: Exception) {}
         }
     }
 
@@ -338,6 +463,37 @@ class CameraVisionManager private constructor(private val context: Context) {
     companion object {
         @Volatile
         private var INSTANCE: CameraVisionManager? = null
+
+        fun parseQrPayload(rawValue: String): QrScanResult {
+            val clean = rawValue.trim()
+            val lower = clean.lowercase()
+            return when {
+                lower.startsWith("upi://") -> {
+                    val uri = android.net.Uri.parse(clean)
+                    val payee = uri.getQueryParameter("pn") ?: uri.getQueryParameter("pa") ?: "UPI Merchant"
+                    val amount = uri.getQueryParameter("am")
+                    val summary = if (!amount.isNullOrBlank()) {
+                        "UPI Payment to $payee (₹$amount)"
+                    } else {
+                        "UPI Payment to $payee"
+                    }
+                    QrScanResult(rawValue = clean, type = "UPI", displaySummary = summary)
+                }
+                lower.startsWith("http://") || lower.startsWith("https://") -> {
+                    QrScanResult(rawValue = clean, type = "URL", displaySummary = "Web Link: $clean")
+                }
+                lower.startsWith("wifi:") -> {
+                    val ssid = Regex("S:([^;]+)").find(clean)?.groupValues?.getOrNull(1) ?: "Network"
+                    QrScanResult(rawValue = clean, type = "WIFI", displaySummary = "Wi-Fi Network: $ssid")
+                }
+                lower.startsWith("tel:") -> {
+                    QrScanResult(rawValue = clean, type = "PHONE", displaySummary = "Phone Number: ${clean.removePrefix("tel:")}")
+                }
+                else -> {
+                    QrScanResult(rawValue = clean, type = "TEXT", displaySummary = clean.take(180))
+                }
+            }
+        }
 
         fun getInstance(context: Context): CameraVisionManager {
             return INSTANCE ?: synchronized(this) {

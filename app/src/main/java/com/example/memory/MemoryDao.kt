@@ -36,6 +36,15 @@ interface MemoryDao {
     @Query("DELETE FROM user_memories WHERE `key` = :key")
     suspend fun deleteMemory(key: String)
 
+    @Query("DELETE FROM user_memories WHERE id = :id")
+    suspend fun deleteMemoryById(id: Long)
+
+    @Query("DELETE FROM user_memories")
+    suspend fun clearAllMemories()
+
+    @Query("SELECT * FROM conversation_turns ORDER BY timestamp ASC")
+    suspend fun getAllTurns(): List<ConversationTurnEntity>
+
     // Notes
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertNote(note: NoteEntity): Long
@@ -52,9 +61,15 @@ interface MemoryDao {
     @Query("DELETE FROM notes WHERE id = :id")
     suspend fun deleteNote(id: Long)
 
+    @Query("DELETE FROM notes")
+    suspend fun clearAllNotes()
+
     // Reminders
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertReminder(reminder: ReminderEntity): Long
+
+    @Query("SELECT * FROM reminders ORDER BY triggerAtMillis ASC")
+    suspend fun getAllReminders(): List<ReminderEntity>
 
     @Query("SELECT * FROM reminders WHERE triggerAtMillis >= :fromMillis AND isCompleted = 0 ORDER BY triggerAtMillis ASC")
     suspend fun getUpcomingReminders(fromMillis: Long): List<ReminderEntity>
@@ -64,6 +79,9 @@ interface MemoryDao {
 
     @Query("UPDATE reminders SET isCompleted = 1 WHERE id = :id")
     suspend fun markReminderCompleted(id: Long)
+
+    @Query("DELETE FROM reminders")
+    suspend fun clearAllReminders()
 
     // Expenses / Hisab Tracker
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -86,4 +104,58 @@ interface MemoryDao {
 
     @Query("DELETE FROM expenses WHERE id = :id")
     suspend fun deleteExpense(id: Long)
+
+    @Query("DELETE FROM expenses")
+    suspend fun clearAllExpenses()
+
+    // Activity History (privacy-safe executed tool log without message bodies)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertActivity(entry: ActivityHistoryEntity): Long
+
+    @Query("SELECT * FROM activity_history ORDER BY timestamp DESC LIMIT :limit")
+    fun observeRecentActivity(limit: Int = 100): Flow<List<ActivityHistoryEntity>>
+
+    @Query("SELECT * FROM activity_history ORDER BY timestamp DESC LIMIT :limit")
+    suspend fun getRecentActivity(limit: Int = 100): List<ActivityHistoryEntity>
+
+    @Query("DELETE FROM activity_history")
+    suspend fun clearActivityHistory()
+
+    // Recurring Scheduled Tasks
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertScheduledTask(task: ScheduledTaskEntity): Long
+
+    @Query("SELECT * FROM scheduled_tasks ORDER BY hour ASC, minute ASC")
+    fun observeScheduledTasks(): Flow<List<ScheduledTaskEntity>>
+
+    @Query("SELECT * FROM scheduled_tasks ORDER BY hour ASC, minute ASC")
+    suspend fun getAllScheduledTasks(): List<ScheduledTaskEntity>
+
+    @Query("SELECT * FROM scheduled_tasks WHERE id = :id LIMIT 1")
+    suspend fun getScheduledTaskById(id: Long): ScheduledTaskEntity?
+
+    @Query("UPDATE scheduled_tasks SET isEnabled = :enabled WHERE id = :id")
+    suspend fun setScheduledTaskEnabled(id: Long, enabled: Boolean)
+
+    @Query("UPDATE scheduled_tasks SET lastTriggeredAt = :triggeredAt WHERE id = :id")
+    suspend fun markScheduledTaskTriggered(id: Long, triggeredAt: Long)
+
+    @Query("DELETE FROM scheduled_tasks WHERE id = :id")
+    suspend fun deleteScheduledTask(id: Long)
+
+    @Query("DELETE FROM scheduled_tasks")
+    suspend fun clearScheduledTasks()
+
+    // Auto-Reply Logs (privacy-safe: sender + platform + mode + timestamp only)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAutoReplyLog(log: AutoReplyLogEntity): Long
+
+    @Query("SELECT * FROM auto_reply_logs ORDER BY repliedAt DESC LIMIT :limit")
+    fun observeAutoReplyLogs(limit: Int = 50): Flow<List<AutoReplyLogEntity>>
+
+    @Query("SELECT * FROM auto_reply_logs ORDER BY repliedAt DESC LIMIT :limit")
+    suspend fun getRecentAutoReplyLogs(limit: Int = 50): List<AutoReplyLogEntity>
+
+    @Query("DELETE FROM auto_reply_logs")
+    suspend fun clearAutoReplyLogs()
 }

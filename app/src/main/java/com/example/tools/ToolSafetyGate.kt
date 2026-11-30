@@ -95,7 +95,10 @@ object ToolSafetyGate {
                 "startCameraVision", "stopCameraVision", "captureCameraSnapshot",
                 "announceIncomingCall", "handleIncomingCallAction", "setDrivingMode",
                 "runRoutine", "getDailyBriefing", "deepLinkAction",
-                "readClipboard", "writeClipboard", "logExpense", "getExpenseSummary"
+                "readClipboard", "writeClipboard", "logExpense", "getExpenseSummary",
+                "saveUserRule", "listUserRules", "deleteUserRule", "runMacro",
+                "scanQrBarcode", "flipCamera", "playMusicVibe", "showWhiteboard",
+                "scheduleDailyTask", "openInBrowser", "configureAutoReply", "summarizeGroupMessages"
             )
             val callingTools = listOf("searchAndCallContact", "sendSms", "sendWhatsAppMessage", "composeMessage", "sendGmail")
             if (isDirectOrLiveAudioTurn && (toolName in nonDestructiveTools || toolName in callingTools)) {
@@ -1287,6 +1290,190 @@ object ToolSafetyGate {
                     target = args["period"]?.jsonPrimitive?.content ?: "month",
                     confidence = if (isAllowed) 0.96f else 0.20f, allowed = isAllowed,
                     reason = if (isAllowed) "Expense summary query verified." else "Denied: Requires explicit expense summary query."
+                )
+            }
+
+            "saveUserRule" -> {
+                val matched = matchingIntent(AssistantIntent.SAVE_USER_RULE)
+                val ruleText = args["ruleText"]?.jsonPrimitive?.content ?: matched?.target
+                val isAllowed = !ruleText.isNullOrBlank() && (
+                    matched != null || listOf("rule", "ab se", "hamesha", "always", "bulao", "नियम", "रूल", "हमेशा", "बुलाओ").any {
+                        lowerTranscript.contains(it)
+                    }
+                    )
+                ToolDecisionResult(
+                    userTurnId, rawTranscript, toolCallId,
+                    userIntent = if (isAllowed) "SAVE_USER_RULE" else semanticResult.intent.name,
+                    requestedTool = toolName, explicitAction = isAllowed, target = ruleText?.take(60),
+                    confidence = if (isAllowed) 0.96f else 0.20f, allowed = isAllowed,
+                    reason = if (isAllowed) "Explicit custom user rule instruction verified." else "Denied: Requires explicit user rule instruction."
+                )
+            }
+
+            "listUserRules" -> {
+                val isAllowed = matchingIntent(AssistantIntent.LIST_USER_RULES) != null ||
+                    listOf("rule", "rules", "नियम", "रूल").any { lowerTranscript.contains(it) }
+                ToolDecisionResult(
+                    userTurnId, rawTranscript, toolCallId,
+                    userIntent = if (isAllowed) "LIST_USER_RULES" else semanticResult.intent.name,
+                    requestedTool = toolName, explicitAction = isAllowed, target = "rules",
+                    confidence = if (isAllowed) 0.96f else 0.20f, allowed = isAllowed,
+                    reason = if (isAllowed) "List user rules request verified." else "Denied: Requires explicit rules query."
+                )
+            }
+
+            "deleteUserRule" -> {
+                val isAllowed = matchingIntent(AssistantIntent.DELETE_USER_RULE) != null ||
+                    (listOf("rule", "rules", "नियम", "रूल").any { lowerTranscript.contains(it) } &&
+                        listOf("delete", "remove", "hatao", "clear", "हटाओ").any { lowerTranscript.contains(it) })
+                ToolDecisionResult(
+                    userTurnId, rawTranscript, toolCallId,
+                    userIntent = if (isAllowed) "DELETE_USER_RULE" else semanticResult.intent.name,
+                    requestedTool = toolName, explicitAction = isAllowed,
+                    target = args["queryOrId"]?.jsonPrimitive?.content ?: args["id"]?.jsonPrimitive?.content,
+                    confidence = if (isAllowed) 0.96f else 0.20f, allowed = isAllowed,
+                    reason = if (isAllowed) "Delete user rule request verified." else "Denied: Requires explicit delete rule command."
+                )
+            }
+
+            "runMacro" -> {
+                val matched = matchingIntent(AssistantIntent.RUN_MACRO)
+                val macroArg = args["macroName"]?.jsonPrimitive?.content ?: matched?.target
+                val isAllowed = !macroArg.isNullOrBlank() && (
+                    matched != null || listOf("macro", "playbook", "status", "shorts", "reels", "मैक्रो").any {
+                        lowerTranscript.contains(it)
+                    }
+                    )
+                ToolDecisionResult(
+                    userTurnId, rawTranscript, toolCallId,
+                    userIntent = if (isAllowed) "RUN_MACRO" else semanticResult.intent.name,
+                    requestedTool = toolName, explicitAction = isAllowed, target = macroArg,
+                    confidence = if (isAllowed) 0.95f else 0.20f, allowed = isAllowed,
+                    reason = if (isAllowed) "Explicit UI macro command verified." else "Denied: Requires explicit macro/playbook command."
+                )
+            }
+
+            "scanQrBarcode" -> {
+                val isAllowed = matchingIntent(AssistantIntent.SCAN_QR_BARCODE) != null ||
+                    listOf("qr", "barcode", "scan", "क्यूआर", "बारकोड", "स्कैन").any { lowerTranscript.contains(it) }
+                ToolDecisionResult(
+                    userTurnId, rawTranscript, toolCallId,
+                    userIntent = if (isAllowed) "SCAN_QR_BARCODE" else semanticResult.intent.name,
+                    requestedTool = toolName, explicitAction = isAllowed, target = "qr",
+                    confidence = if (isAllowed) 0.97f else 0.20f, allowed = isAllowed,
+                    reason = if (isAllowed) "QR/Barcode scan command verified." else "Denied: Requires explicit QR/barcode scan command."
+                )
+            }
+
+            "flipCamera" -> {
+                val isAllowed = matchingIntent(AssistantIntent.FLIP_CAMERA) != null ||
+                    listOf("flip", "switch", "front", "back", "selfie", "फ्लिप", "फ्रंट", "बैक", "पलटो").any { lowerTranscript.contains(it) }
+                ToolDecisionResult(
+                    userTurnId, rawTranscript, toolCallId,
+                    userIntent = if (isAllowed) "FLIP_CAMERA" else semanticResult.intent.name,
+                    requestedTool = toolName, explicitAction = isAllowed, target = "camera_lens",
+                    confidence = if (isAllowed) 0.97f else 0.20f, allowed = isAllowed,
+                    reason = if (isAllowed) "Camera lens flip command verified." else "Denied: Requires explicit camera flip command."
+                )
+            }
+
+            "playMusicVibe" -> {
+                val matched = matchingIntent(AssistantIntent.PLAY_MUSIC_VIBE)
+                val vibeArg = args["vibe"]?.jsonPrimitive?.content ?: matched?.target
+                val isAllowed = !vibeArg.isNullOrBlank() && (
+                    matched != null || MusicVibe.fromQuery(lowerTranscript) != null ||
+                        listOf("vibe", "music", "beats", "playlist", "song", "म्यूजिक", "गाने").any { lowerTranscript.contains(it) }
+                    )
+                ToolDecisionResult(
+                    userTurnId, rawTranscript, toolCallId,
+                    userIntent = if (isAllowed) "PLAY_MUSIC_VIBE" else semanticResult.intent.name,
+                    requestedTool = toolName, explicitAction = isAllowed, target = vibeArg,
+                    confidence = if (isAllowed) 0.96f else 0.20f, allowed = isAllowed,
+                    reason = if (isAllowed) "Music Vibe launch verified." else "Denied: Requires explicit music vibe command."
+                )
+            }
+
+            "showWhiteboard" -> {
+                val isAllowed = matchingIntent(AssistantIntent.SHOW_WHITEBOARD) != null ||
+                    listOf("whiteboard", "board", "draw", "diagram", "explain", "samjhao", "व्हाइटबोर्ड", "समझाओ").any {
+                        lowerTranscript.contains(it)
+                    }
+                ToolDecisionResult(
+                    userTurnId, rawTranscript, toolCallId,
+                    userIntent = if (isAllowed) "SHOW_WHITEBOARD" else semanticResult.intent.name,
+                    requestedTool = toolName, explicitAction = isAllowed,
+                    target = args["topic"]?.jsonPrimitive?.content ?: semanticResult.target ?: "Whiteboard",
+                    confidence = if (isAllowed) 0.96f else 0.20f, allowed = isAllowed,
+                    reason = if (isAllowed) "Whiteboard study view verified." else "Denied: Requires explicit whiteboard/explain command."
+                )
+            }
+
+            "scheduleDailyTask" -> {
+                val isAllowed = matchingIntent(AssistantIntent.SCHEDULE_DAILY_TASK) != null ||
+                    listOf("roz", "daily", "every day", "everyday", "schedule", "रोज", "रोज़").any { lowerTranscript.contains(it) }
+                ToolDecisionResult(
+                    userTurnId, rawTranscript, toolCallId,
+                    userIntent = if (isAllowed) "SCHEDULE_DAILY_TASK" else semanticResult.intent.name,
+                    requestedTool = toolName, explicitAction = isAllowed,
+                    target = args["title"]?.jsonPrimitive?.content ?: semanticResult.target,
+                    confidence = if (isAllowed) 0.96f else 0.20f, allowed = isAllowed,
+                    reason = if (isAllowed) "Daily scheduled task verified." else "Denied: Requires explicit daily schedule command."
+                )
+            }
+
+            "openInBrowser" -> {
+                val urlArg = args["url"]?.jsonPrimitive?.content ?: semanticResult.target
+                val isAllowed = !urlArg.isNullOrBlank() && (
+                    matchingIntent(AssistantIntent.OPEN_IN_BROWSER) != null ||
+                        listOf("browser", "http://", "https://", "website", "open", "kholo", "ब्राउज़र", "खोलो").any {
+                            lowerTranscript.contains(it)
+                        }
+                    )
+                ToolDecisionResult(
+                    userTurnId, rawTranscript, toolCallId,
+                    userIntent = if (isAllowed) "OPEN_IN_BROWSER" else semanticResult.intent.name,
+                    requestedTool = toolName, explicitAction = isAllowed, target = urlArg,
+                    confidence = if (isAllowed) 0.96f else 0.20f, allowed = isAllowed,
+                    reason = if (isAllowed) "In-App Mini Browser navigation verified." else "Denied: Requires explicit browser/URL command."
+                )
+            }
+
+            "configureAutoReply" -> {
+                val isAllowed = matchingIntent(AssistantIntent.CONFIGURE_AUTO_REPLY) != null ||
+                    listOf("auto reply", "autoreply", "ऑटो रिप्लाई").any { lowerTranscript.contains(it) }
+                ToolDecisionResult(
+                    userTurnId, rawTranscript, toolCallId,
+                    userIntent = if (isAllowed) "CONFIGURE_AUTO_REPLY" else semanticResult.intent.name,
+                    requestedTool = toolName, explicitAction = isAllowed,
+                    target = args["mode"]?.jsonPrimitive?.content ?: semanticResult.target,
+                    confidence = if (isAllowed) 0.97f else 0.20f, allowed = isAllowed,
+                    reason = if (isAllowed) "Auto-reply configuration verified." else "Denied: Requires explicit auto-reply command."
+                )
+            }
+
+            "summarizeGroupMessages" -> {
+                val isAllowed = matchingIntent(AssistantIntent.SUMMARIZE_GROUP_MESSAGES) != null ||
+                    (listOf("group", "ग्रुप").any { lowerTranscript.contains(it) } &&
+                        listOf("summary", "summarize", "digest", "chal raha", "समरी", "चल रहा").any { lowerTranscript.contains(it) })
+                ToolDecisionResult(
+                    userTurnId, rawTranscript, toolCallId,
+                    userIntent = if (isAllowed) "SUMMARIZE_GROUP_MESSAGES" else semanticResult.intent.name,
+                    requestedTool = toolName, explicitAction = isAllowed,
+                    target = args["groupName"]?.jsonPrimitive?.content,
+                    confidence = if (isAllowed) 0.97f else 0.20f, allowed = isAllowed,
+                    reason = if (isAllowed) "Group message digest request verified." else "Denied: Requires explicit group summary command."
+                )
+            }
+
+            "triggerSos" -> {
+                // STRICT: Only allowed on explicit verified TRIGGER_SOS intent — never casual conversation or questions
+                val isAllowed = matchingIntent(AssistantIntent.TRIGGER_SOS) != null
+                ToolDecisionResult(
+                    userTurnId, rawTranscript, toolCallId,
+                    userIntent = if (isAllowed) "TRIGGER_SOS" else semanticResult.intent.name,
+                    requestedTool = toolName, explicitAction = isAllowed, target = "emergency_sos",
+                    confidence = if (isAllowed) 0.99f else 0.05f, allowed = isAllowed,
+                    reason = if (isAllowed) "Explicit Emergency SOS trigger verified." else "Denied: Emergency SOS requires an explicit emergency SOS command."
                 )
             }
 

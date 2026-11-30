@@ -224,7 +224,8 @@ class GeminiTextClient(
         recentHistory: List<UnifiedMessage>,
         newPrompt: String,
         relevantMemorySummary: String = "",
-        enableSearchGrounding: Boolean = false
+        enableSearchGrounding: Boolean = false,
+        activeRulesPrompt: String = ""
     ): Result<String> = withContext(Dispatchers.IO) {
         currentCoroutineContext().ensureActive()
 
@@ -278,14 +279,16 @@ class GeminiTextClient(
             RafelPersona.buildFastDynamicSystemInstruction(
                 latestUserMessage = newPrompt,
                 recentHistory = chronologicalHistory,
-                relevantMemorySummary = relevantMemorySummary
+                relevantMemorySummary = relevantMemorySummary,
+                activeRulesPrompt = activeRulesPrompt
             )
         } else {
             RafelPersona.buildDynamicSystemInstruction(
                 latestUserMessage = newPrompt,
                 recentHistory = chronologicalHistory,
                 relevantMemorySummary = relevantMemorySummary,
-                includeVoiceDeliveryRules = false
+                includeVoiceDeliveryRules = false,
+                activeRulesPrompt = activeRulesPrompt
             )
         }
         val recentAssistantReplies = chronologicalHistory.filter { !it.isUser }.takeLast(4).map { it.text }
@@ -449,6 +452,7 @@ class GeminiTextClient(
         relevantMemorySummary: String = "",
         modelName: String = AIModelRegistry.MODEL_GEMINI_2_5_FLASH_REST,
         enableSearchGrounding: Boolean = false,
+        activeRulesPrompt: String = "",
         onPartialChunk: (String) -> Unit = {}
     ): Result<String> = withContext(Dispatchers.IO) {
         currentCoroutineContext().ensureActive()
@@ -485,14 +489,16 @@ class GeminiTextClient(
             RafelPersona.buildFastDynamicSystemInstruction(
                 latestUserMessage = newPrompt,
                 recentHistory = chronologicalHistory,
-                relevantMemorySummary = relevantMemorySummary
+                relevantMemorySummary = relevantMemorySummary,
+                activeRulesPrompt = activeRulesPrompt
             )
         } else {
             RafelPersona.buildDynamicSystemInstruction(
                 latestUserMessage = newPrompt,
                 recentHistory = chronologicalHistory,
                 relevantMemorySummary = relevantMemorySummary,
-                includeVoiceDeliveryRules = false
+                includeVoiceDeliveryRules = false,
+                activeRulesPrompt = activeRulesPrompt
             )
         }
 
@@ -670,6 +676,7 @@ class GeminiTextClient(
         newPrompt: String,
         relevantMemorySummary: String = "",
         enableSearchGrounding: Boolean = false,
+        activeRulesPrompt: String = "",
         onPartialChunk: (String) -> Unit = {}
     ): Result<String> = withContext(Dispatchers.IO) {
         currentCoroutineContext().ensureActive()
@@ -687,6 +694,7 @@ class GeminiTextClient(
                 relevantMemorySummary = relevantMemorySummary,
                 modelName = candidateModel,
                 enableSearchGrounding = enableSearchGrounding,
+                activeRulesPrompt = activeRulesPrompt,
                 onPartialChunk = { delta ->
                     emittedAnyChunk = true
                     onPartialChunk(delta)

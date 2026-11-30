@@ -48,6 +48,19 @@ enum class AssistantIntent {
     WRITE_CLIPBOARD,
     LOG_EXPENSE,
     EXPENSE_SUMMARY,
+    SAVE_USER_RULE,
+    LIST_USER_RULES,
+    DELETE_USER_RULE,
+    RUN_MACRO,
+    SCAN_QR_BARCODE,
+    FLIP_CAMERA,
+    PLAY_MUSIC_VIBE,
+    SHOW_WHITEBOARD,
+    SCHEDULE_DAILY_TASK,
+    OPEN_IN_BROWSER,
+    CONFIGURE_AUTO_REPLY,
+    SUMMARIZE_GROUP_MESSAGES,
+    TRIGGER_SOS,
     UNKNOWN
 }
 
@@ -107,10 +120,12 @@ object AssistantIntentRouter {
         "alarm", "timer", "reminder", "note", "notes", "bluetooth", "wifi", "dnd", "silent",
         "hotspot", "battery", "storage", "scroll", "pause", "resume", "next", "previous",
         "camera", "briefing", "schedule", "routine", "driving", "clipboard", "kharch", "expense",
-        "amazon", "flipkart", "spotify",
+        "amazon", "flipkart", "spotify", "rule", "macro", "qr", "barcode", "whiteboard", "vibe",
+        "browser", "auto reply", "autoreply", "group", "sos", "emergency",
         "कॉल", "फोन", "फ़ोन", "डायल", "व्हाट्सएप", "व्हाट्सऐप", "खोलो", "सर्च", "भेजो", "लिखो", "चलाओ", "लगाओ",
         "अलार्म", "टाइमर", "रिमाइंडर", "नोट", "नोट्स", "ब्लूटूथ", "वाईफाई", "साइलेंट", "बैटरी", "स्टोरेज", "स्क्रॉल",
-        "कैमरा", "ब्रीफिंग", "शेड्यूल", "क्लिपबोर्ड", "खर्च", "हिसाब", "ड्राइविंग"
+        "कैमरा", "ब्रीफिंग", "शेड्यूल", "क्लिपबोर्ड", "खर्च", "हिसाब", "ड्राइविंग",
+        "नियम", "रूल", "मैक्रो", "क्यूआर", "व्हाइटबोर्ड", "ब्राउज़र", "ऑटो रिप्लाई", "ग्रुप", "एसओएस", "इमरजेंसी"
     )
 
     private val CONVERSATIONAL_PREFIXES = listOf(
@@ -141,6 +156,9 @@ object AssistantIntentRouter {
         val clean = lower.replace(Regex("[^a-z0-9\\u0900-\\u097F\\s]"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
+
+        // 0. Explicit Custom User Rules (checked before generic self-naming so "Mujhe Sir bulao" / "Ab se hamesha..." saves a rule)
+        matchUserRules(clean, raw)?.let { return it }
 
         // 1. Personal naming / memory (e.g. "call me Rahul", "mujhe Rahul bulao", "मेरा नाम राहुल")
         if (clean.startsWith("call me ") || clean.contains(" call me ") ||
@@ -237,6 +255,17 @@ object AssistantIntentRouter {
                 reason = "Cancelled pending action"
             )
         }
+
+        // 4C. Emergency SOS, User Rules, QR/Camera Flip, Whiteboard, Music Vibes, Macros, Browser, Auto-Reply & Group Digest, Daily Tasks
+        matchEmergencySos(commandClean)?.let { return it }
+        matchUserRules(commandClean, raw)?.let { return it }
+        matchQrAndCameraFlip(commandClean)?.let { return it }
+        matchWhiteboard(commandClean, raw)?.let { return it }
+        matchMusicVibes(commandClean)?.let { return it }
+        matchMacroExecution(commandClean)?.let { return it }
+        matchAutoReplyAndGroupDigest(commandClean, raw)?.let { return it }
+        matchDailyScheduledTask(commandClean, raw)?.let { return it }
+        matchInAppBrowser(commandClean, raw)?.let { return it }
 
         // 5. Screen Sharing, Camera Vision & Accessibility Screen Reading/Gestures
         matchCameraVision(commandClean)?.let { return it }
@@ -1916,6 +1945,316 @@ object AssistantIntentRouter {
                 secondaryData = null,
                 confidence = 0.95f,
                 reason = "Explicit expense / hisab logging request"
+            )
+        }
+        return null
+    }
+
+    private fun matchEmergencySos(clean: String): SemanticIntentResult? {
+        // Strictly reject questions or informational queries about SOS
+        val questionGuards = listOf("kya hota", "what is", "meaning", "matlab", "kaise kaam", "क्या होता", "मतलब")
+        if (questionGuards.any { clean.contains(it) }) return null
+
+        val explicitSosTriggers = listOf(
+            "emergency sos", "send sos", "trigger sos", "sos bhejo", "sos bhej do", "sos alert",
+            "emergency alert bhejo", "bachao emergency", "help emergency sos",
+            "आपातकालीन एसओएस", "एसओएस भेजो", "इमरजेंसी अलर्ट भेजो", "बचाओ इमरजेंसी"
+        )
+        if (explicitSosTriggers.any { clean.contains(it) }) {
+            return SemanticIntentResult(
+                intent = AssistantIntent.TRIGGER_SOS,
+                explicitAction = true,
+                target = "sos",
+                secondaryData = null,
+                confidence = 0.99f,
+                reason = "Explicit Emergency SOS trigger verified"
+            )
+        }
+        return null
+    }
+
+    private fun matchUserRules(clean: String, raw: String): SemanticIntentResult? {
+        val listPhrases = listOf(
+            "mere rules dikhao", "my rules", "list rules", "list my rules", "saved rules",
+            "rules batao", "custom rules dikhao", "मेरे रूल्स दिखाओ", "मेरे नियम बताओ"
+        )
+        if (listPhrases.any { clean.contains(it) }) {
+            return SemanticIntentResult(
+                intent = AssistantIntent.LIST_USER_RULES,
+                explicitAction = true,
+                target = "all",
+                secondaryData = null,
+                confidence = 0.97f,
+                reason = "Explicit request to list custom user rules"
+            )
+        }
+
+        val deleteRegex = Regex("^(?:delete rule|remove rule|rule delete karo|rule hatao|नियम हटाओ|रूल हटाओ)\\s+(.+)$")
+        deleteRegex.find(clean)?.let { m ->
+            val target = m.groupValues[1].trim()
+            if (target.isNotBlank()) {
+                return SemanticIntentResult(
+                    intent = AssistantIntent.DELETE_USER_RULE,
+                    explicitAction = true,
+                    target = target,
+                    secondaryData = null,
+                    confidence = 0.97f,
+                    reason = "Explicit request to delete user rule '$target'"
+                )
+            }
+        }
+
+        val honorificBulao = Regex("^(?:ab se\\s+|hamesha\\s+)?(?:mujhe|मुझे)\\s+(sir|boss|maam|madam|bro|bhaiya|didi|jaan|chief|सर|बॉस|मैडम|भैया|दीदी)\\s+(?:bulao|bolna|bulana|बुलाओ|बोलना)$")
+        if (honorificBulao.matches(clean)) {
+            return SemanticIntentResult(
+                intent = AssistantIntent.SAVE_USER_RULE,
+                explicitAction = true,
+                target = raw.trim(),
+                secondaryData = "style",
+                confidence = 0.97f,
+                reason = "Explicit user preference rule for honorific addressing"
+            )
+        }
+
+        val explicitRuleTriggers = listOf(
+            "ab se hamesha ", "ab se ", "hamesha ", "rule save karo ", "save rule ", "add rule ",
+            "remember this rule ", "always reply ", "always speak ", "always talk ", "always answer ",
+            "अब से हमेशा ", "हमेशा ", "रूल सेव करो ", "नियम सेव करो "
+        )
+        val matchedPrefix = explicitRuleTriggers.firstOrNull { clean.startsWith(it) }
+        if (matchedPrefix != null) {
+            val remainder = raw.trim()
+            val ruleKeywords = listOf(
+                "jawab", "reply", "speak", "talk", "answer", "bulao", "bolna", "short", "chhote", "hindi", "english",
+                "hinglish", "formal", "casual", "polite", "rule", "नियम", "जवाब", "बोलना", "बुलाओ", "छोटे"
+            )
+            if (remainder.length >= 6 && (matchedPrefix.contains("rule") || matchedPrefix.contains("नियम") || matchedPrefix.contains("रूल") ||
+                    matchedPrefix.startsWith("always ") || matchedPrefix.startsWith("ab se hamesha") ||
+                    ruleKeywords.any { clean.contains(it) })
+            ) {
+                return SemanticIntentResult(
+                    intent = AssistantIntent.SAVE_USER_RULE,
+                    explicitAction = true,
+                    target = remainder,
+                    secondaryData = "behavior",
+                    confidence = 0.96f,
+                    reason = "Explicit custom assistant rule instruction"
+                )
+            }
+        }
+        return null
+    }
+
+    private fun matchQrAndCameraFlip(clean: String): SemanticIntentResult? {
+        val qrPhrases = listOf(
+            "scan qr", "qr scan", "qr code scan", "barcode scan", "scan barcode",
+            "qr scanner", "qr padho", "क्यूआर स्कैन", "बारकोड स्कैन", "क्यूआर कोड स्कैन"
+        )
+        if (qrPhrases.any { clean.contains(it) }) {
+            return SemanticIntentResult(
+                intent = AssistantIntent.SCAN_QR_BARCODE,
+                explicitAction = true,
+                target = "qr",
+                secondaryData = null,
+                confidence = 0.98f,
+                reason = "Explicit QR/Barcode scan command"
+            )
+        }
+
+        val flipPhrases = listOf(
+            "flip camera", "switch camera", "camera flip", "camera switch", "camera palto",
+            "front camera", "selfie camera", "back camera", "rear camera",
+            "कैमरा फ्लिप", "कैमरा बदलो", "फ्रंट कैमरा", "बैक कैमरा"
+        )
+        if (flipPhrases.any { clean.contains(it) }) {
+            val side = when {
+                clean.contains("front") || clean.contains("selfie") || clean.contains("फ्रंट") -> "front"
+                clean.contains("back") || clean.contains("rear") || clean.contains("बैक") -> "back"
+                else -> "toggle"
+            }
+            return SemanticIntentResult(
+                intent = AssistantIntent.FLIP_CAMERA,
+                explicitAction = true,
+                target = side,
+                secondaryData = null,
+                confidence = 0.97f,
+                reason = "Explicit camera lens flip command ($side)"
+            )
+        }
+        return null
+    }
+
+    private fun matchMusicVibes(clean: String): SemanticIntentResult? {
+        if ((clean.contains("youtube") || clean.contains("यूट्यूब")) &&
+            (clean.contains("search") || clean.contains("सर्च") || clean.contains("dhundo") || clean.contains("ढूंढो"))
+        ) {
+            return null
+        }
+        val vibe = MusicVibe.fromQuery(clean) ?: return null
+        val musicIndicators = listOf(
+            "music", "vibe", "vibes", "songs", "song", "gaane", "gaana", "beats", "playlist",
+            "play", "bajao", "bajaao", "chalao", "lagao", "म्यूजिक", "गाने", "गाना", "बजाओ", "चलाओ"
+        )
+        if (musicIndicators.any { clean.contains(it) } || vibe == MusicVibe.STUDY_BEATS) {
+            return SemanticIntentResult(
+                intent = AssistantIntent.PLAY_MUSIC_VIBE,
+                explicitAction = true,
+                target = vibe.id,
+                secondaryData = vibe.displayName,
+                confidence = 0.96f,
+                reason = "Explicit Music Vibe launch command (${vibe.displayName})"
+            )
+        }
+        return null
+    }
+
+    private fun matchWhiteboard(clean: String, raw: String): SemanticIntentResult? {
+        if (clean.contains("whiteboard") || clean.contains("व्हाइटबोर्ड")) {
+            val topic = raw.replace(Regex("(?i)(?:open|show|draw on|explain on|kholo|dikhao|par samjhao|par dikhao|whiteboard|व्हाइटबोर्ड|खोलो|दिखाओ|पर समझाओ)"), "")
+                .trim()
+                .ifBlank { "Study Whiteboard" }
+            return SemanticIntentResult(
+                intent = AssistantIntent.SHOW_WHITEBOARD,
+                explicitAction = true,
+                target = topic,
+                secondaryData = raw.trim(),
+                confidence = 0.97f,
+                reason = "Explicit Study Whiteboard command for '$topic'"
+            )
+        }
+        return null
+    }
+
+    private fun matchMacroExecution(clean: String): SemanticIntentResult? {
+        if (clean.contains("macro") || clean.contains("playbook") || clean.contains("मैक्रो")) {
+            val macroQuery = clean
+                .replace(Regex("(?:run|execute|start|chalao|chalu karo|play|macro|playbook|मैक्रो|चलाओ)"), "")
+                .trim()
+                .ifBlank { clean }
+            return SemanticIntentResult(
+                intent = AssistantIntent.RUN_MACRO,
+                explicitAction = true,
+                target = macroQuery,
+                secondaryData = null,
+                confidence = 0.96f,
+                reason = "Explicit UI macro playbook execution request for '$macroQuery'"
+            )
+        }
+        val directMacroAliases = listOf(
+            "whatsapp status check", "youtube shorts kholo", "instagram reels kholo", "scroll feed and read"
+        )
+        val matched = directMacroAliases.firstOrNull { clean.contains(it) }
+        if (matched != null) {
+            return SemanticIntentResult(
+                intent = AssistantIntent.RUN_MACRO,
+                explicitAction = true,
+                target = matched,
+                secondaryData = null,
+                confidence = 0.95f,
+                reason = "Matched built-in macro '$matched'"
+            )
+        }
+        return null
+    }
+
+    private fun matchAutoReplyAndGroupDigest(clean: String, raw: String): SemanticIntentResult? {
+        if (clean.contains("auto reply") || clean.contains("autoreply") || clean.contains("ऑटो रिप्लाई")) {
+            val mode = when {
+                clean.contains("off") || clean.contains("band") || clean.contains("disable") || clean.contains("stop") || clean.contains("बंद") -> "off"
+                clean.contains("driving") || clean.contains("drive") || clean.contains("ड्राइविंग") -> "driving"
+                clean.contains("busy") || clean.contains("meeting") || clean.contains("बिजी") -> "busy"
+                else -> "custom"
+            }
+            return SemanticIntentResult(
+                intent = AssistantIntent.CONFIGURE_AUTO_REPLY,
+                explicitAction = true,
+                target = mode,
+                secondaryData = raw.trim(),
+                confidence = 0.97f,
+                reason = "Explicit auto-reply configuration ($mode)"
+            )
+        }
+
+        val groupSummaryPhrases = listOf(
+            "group summary", "group digest", "group messages summarize", "summarize group",
+            "group me kya chal raha", "group mein kya chal raha", "group chat summary",
+            "ग्रुप समरी", "ग्रुप मैसेज समरी", "ग्रुप में क्या चल रहा"
+        )
+        if (groupSummaryPhrases.any { clean.contains(it) }) {
+            val groupName = Regex("(?:for|of|ka|ke)\\s+([a-z0-9\\u0900-\\u097F]+)\\s+group")
+                .find(clean)?.groupValues?.getOrNull(1)
+            return SemanticIntentResult(
+                intent = AssistantIntent.SUMMARIZE_GROUP_MESSAGES,
+                explicitAction = true,
+                target = groupName,
+                secondaryData = null,
+                confidence = 0.97f,
+                reason = "Explicit group message digest request"
+            )
+        }
+        return null
+    }
+
+    private fun matchDailyScheduledTask(clean: String, raw: String): SemanticIntentResult? {
+        val hasRecurring = clean.contains("roz ") || clean.contains("har roz") || clean.contains("daily ") ||
+            clean.contains("every day") || clean.contains("everyday") || clean.contains("रोज़ ") || clean.contains("रोज ") || clean.contains("हर रोज")
+        val timeMatch = Regex("(\\d{1,2})(?:[:.](\\d{2}))?\\s*(am|pm|baje|बजे)?").find(clean)
+        if (hasRecurring && timeMatch != null && (clean.contains("briefing") || clean.contains("routine") || clean.contains("task") ||
+                clean.contains("remind") || clean.contains("yaad") || clean.contains("schedule") || clean.contains("ब्रीफिंग") || clean.contains("याद"))
+        ) {
+            var hour = timeMatch.groupValues[1].toIntOrNull() ?: 8
+            val minute = timeMatch.groupValues[2].toIntOrNull() ?: 0
+            val suffix = timeMatch.groupValues[3].lowercase(Locale.ROOT)
+            if ((suffix == "pm" || clean.contains("shaam") || clean.contains("raat") || clean.contains("शाम") || clean.contains("रात")) && hour in 1..11) {
+                hour += 12
+            } else if (suffix == "am" && hour == 12) {
+                hour = 0
+            }
+            val actionType = when {
+                clean.contains("briefing") || clean.contains("ब्रीफिंग") -> "DAILY_BRIEFING"
+                clean.contains("good night") || clean.contains("office") || clean.contains("study") -> "ROUTINE"
+                else -> "NOTIFICATION"
+            }
+            return SemanticIntentResult(
+                intent = AssistantIntent.SCHEDULE_DAILY_TASK,
+                explicitAction = true,
+                target = "${hour.coerceIn(0, 23)}:${minute.coerceIn(0, 59)}",
+                secondaryData = "$actionType:::${raw.trim()}",
+                confidence = 0.96f,
+                reason = "Explicit daily recurring scheduled task at $hour:$minute"
+            )
+        }
+        return null
+    }
+
+    private fun matchInAppBrowser(clean: String, raw: String): SemanticIntentResult? {
+        val urlRegex = Regex("https?://[^\\s]+", RegexOption.IGNORE_CASE)
+        val explicitUrl = urlRegex.find(raw)?.value
+        if (explicitUrl != null && (clean.contains("open") || clean.contains("kholo") || clean.contains("browser") || clean.contains("खोलो"))) {
+            return SemanticIntentResult(
+                intent = AssistantIntent.OPEN_IN_BROWSER,
+                explicitAction = true,
+                target = explicitUrl,
+                secondaryData = null,
+                confidence = 0.97f,
+                reason = "Explicit URL open in In-App Mini Browser"
+            )
+        }
+        if (clean.contains("mini browser") || clean.contains("in app browser") ||
+            ((clean.contains("browser me") || clean.contains("browser mein") || clean.contains("ब्राउज़र में")) &&
+                (clean.contains("kholo") || clean.contains("search") || clean.contains("open") || clean.contains("खोलो") || clean.contains("सर्च")))
+        ) {
+            val query = raw
+                .replace(Regex("(?i)(?:mini browser|in app browser|browser me|browser mein|ब्राउज़र में|kholo|open|search karo|search|खोलो|सर्च करो)"), "")
+                .trim()
+                .ifBlank { "https://www.google.com" }
+            return SemanticIntentResult(
+                intent = AssistantIntent.OPEN_IN_BROWSER,
+                explicitAction = true,
+                target = query,
+                secondaryData = null,
+                confidence = 0.96f,
+                reason = "Explicit In-App Mini Browser open request"
             )
         }
         return null

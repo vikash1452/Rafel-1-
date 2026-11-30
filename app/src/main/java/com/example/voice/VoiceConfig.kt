@@ -110,4 +110,146 @@ object VoiceConfig {
             .putBoolean(KEY_DRIVING_MODE, enabled)
             .apply()
     }
+
+    // Extended Assistant, Voice, System & Personal Preferences
+    const val KEY_USER_NAME = "user_display_name"
+    const val KEY_PERSONA_STYLE = "persona_style"
+    const val KEY_PREFERRED_LANGUAGE = "preferred_language"
+    const val KEY_SELECTED_GEMINI_VOICE = "selected_gemini_voice"
+    const val KEY_BARGE_IN_ENABLED = "barge_in_enabled"
+    const val KEY_BARGE_IN_SENSITIVITY = "barge_in_sensitivity"
+    const val KEY_BATTERY_SAVER_MODE = "battery_saver_mode"
+    const val KEY_PREFERRED_MUSIC_APP = "preferred_music_app"
+    const val KEY_PREFERRED_MUSIC_VIBE = "preferred_music_vibe"
+    const val KEY_MAPS_INTEGRATION_ENABLED = "maps_integration_enabled"
+    const val KEY_IN_APP_BROWSER_ENABLED = "in_app_browser_enabled"
+
+    data class GeminiVoiceOption(
+        val id: String,
+        val label: String,
+        val vibe: String,
+        val sampleLine: String
+    )
+
+    val GEMINI_VOICES: List<GeminiVoiceOption> = listOf(
+        GeminiVoiceOption("Sulafat", "Sulafat (Default)", "Warm, expressive Indian-friendly female voice", "Namaste! Main Rafel hoon, aapki awaaz sunne ke liye bilkul ready."),
+        GeminiVoiceOption("Aoede", "Aoede", "Breezy, articulate, cheerful", "Hey! I'm Rafel — ready whenever you need a hand."),
+        GeminiVoiceOption("Kore", "Kore", "Firm, clear, confident", "Hello! Rafel online and ready to execute your commands."),
+        GeminiVoiceOption("Leda", "Leda", "Youthful, bright, conversational", "Hi yaar! Kya plan hai aaj ka?"),
+        GeminiVoiceOption("Zephyr", "Zephyr", "Light, calm, smooth", "Take it easy, I've got your reminders and tasks handled."),
+        GeminiVoiceOption("Puck", "Puck", "Upbeat, playful, energetic", "Let's go! Tell me what we're building today."),
+        GeminiVoiceOption("Charon", "Charon", "Deep, informative, steady", "Good day. Your briefing and schedule are ready."),
+        GeminiVoiceOption("Fenrir", "Fenrir", "Bold, excitable, dynamic", "All systems live! Say the word and we move.")
+    )
+
+    val PERSONA_STYLES = listOf("Friendly", "Professional", "Concise", "Study Tutor")
+    val LANGUAGE_OPTIONS = listOf("Auto (Hinglish)", "Hindi", "English")
+    val BARGE_IN_SENSITIVITIES = listOf("Low", "Balanced", "High")
+    val MUSIC_APPS = listOf("Auto", "YouTube", "Spotify", "YouTube Music")
+
+    fun getUserName(context: Context): String =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_USER_NAME, "")?.trim().orEmpty()
+
+    fun setUserName(context: Context, name: String) {
+        val clean = name.trim()
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_USER_NAME, clean).apply()
+        if (clean.isNotBlank()) {
+            com.example.memory.MemoryManager.getInstance(context).saveFact("user_name", clean, "identity")
+        }
+    }
+
+    fun getPersonaStyle(context: Context): String =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_PERSONA_STYLE, "Friendly") ?: "Friendly"
+
+    fun setPersonaStyle(context: Context, style: String) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_PERSONA_STYLE, style).apply()
+    }
+
+    fun getPreferredLanguage(context: Context): String =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_PREFERRED_LANGUAGE, "Auto (Hinglish)") ?: "Auto (Hinglish)"
+
+    fun setPreferredLanguage(context: Context, lang: String) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_PREFERRED_LANGUAGE, lang).apply()
+    }
+
+    fun getSelectedGeminiVoice(context: Context): String =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SELECTED_GEMINI_VOICE, GEMINI_VOICE_NAME) ?: GEMINI_VOICE_NAME
+
+    fun setSelectedGeminiVoice(context: Context, voiceName: String) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_SELECTED_GEMINI_VOICE, voiceName).apply()
+    }
+
+    fun isBargeInEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_BARGE_IN_ENABLED, true)
+
+    fun setBargeInEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_BARGE_IN_ENABLED, enabled).apply()
+    }
+
+    fun getBargeInSensitivity(context: Context): String =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_BARGE_IN_SENSITIVITY, "Balanced") ?: "Balanced"
+
+    fun setBargeInSensitivity(context: Context, sensitivity: String) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_BARGE_IN_SENSITIVITY, sensitivity).apply()
+    }
+
+    fun isBatterySaverEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_BATTERY_SAVER_MODE, false)
+
+    fun setBatterySaverEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_BATTERY_SAVER_MODE, enabled).apply()
+        if (enabled) {
+            setWakeWordEnabled(context, false)
+        }
+    }
+
+    fun getPreferredMusicApp(context: Context): String =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_PREFERRED_MUSIC_APP, "Auto") ?: "Auto"
+
+    fun setPreferredMusicApp(context: Context, app: String) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_PREFERRED_MUSIC_APP, app).apply()
+    }
+
+    fun getPreferredMusicVibe(context: Context): String =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_PREFERRED_MUSIC_VIBE, "Chill") ?: "Chill"
+
+    fun setPreferredMusicVibe(context: Context, vibe: String) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_PREFERRED_MUSIC_VIBE, vibe).apply()
+    }
+
+    fun isMapsIntegrationEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_MAPS_INTEGRATION_ENABLED, true)
+
+    fun setMapsIntegrationEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_MAPS_INTEGRATION_ENABLED, enabled).apply()
+    }
+
+    fun isInAppBrowserEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_IN_APP_BROWSER_ENABLED, true)
+
+    fun setInAppBrowserEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_IN_APP_BROWSER_ENABLED, enabled).apply()
+    }
 }

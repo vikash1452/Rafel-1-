@@ -214,15 +214,56 @@ class MemoryManager private constructor(context: Context) {
         return relevant.entries.joinToString("; ") { (k, v) -> "$k=$v" }
     }
 
+    fun observeAllMemories(): kotlinx.coroutines.flow.Flow<List<UserMemoryEntity>> =
+        memoryDao.observeAllMemories()
+
+    fun deleteMemoryByKey(key: String) {
+        val clean = key.trim()
+        if (clean.isBlank()) return
+        memoryCache.remove(clean)
+        scope.launch {
+            try {
+                memoryDao.deleteMemory(clean)
+            } catch (e: Exception) {
+                RafelLogger.logError("Failed to delete memory key=$clean", e)
+            }
+        }
+    }
+
+    fun deleteMemoryById(id: Long, key: String? = null) {
+        if (!key.isNullOrBlank()) {
+            memoryCache.remove(key)
+        }
+        scope.launch {
+            try {
+                memoryDao.deleteMemoryById(id)
+                val all = memoryDao.getAllMemories()
+                memoryCache.clear()
+                all.forEach { memoryCache[it.key] = it }
+            } catch (e: Exception) {
+                RafelLogger.logError("Failed to delete memory id=$id", e)
+            }
+        }
+    }
+
+    fun reloadMemories() {
+        scope.launch {
+            try {
+                val all = memoryDao.getAllMemories()
+                memoryCache.clear()
+                all.forEach { memoryCache[it.key] = it }
+            } catch (e: Exception) {
+                RafelLogger.logError("Failed to reload user memories from Room", e)
+            }
+        }
+    }
+
     fun clearAllMemories() {
-        val keys = memoryCache.keys.toList()
         memoryCache.clear()
         scope.launch {
-            keys.forEach { k ->
-                try {
-                    memoryDao.deleteMemory(k)
-                } catch (_: Exception) {}
-            }
+            try {
+                memoryDao.clearAllMemories()
+            } catch (_: Exception) {}
         }
     }
 
