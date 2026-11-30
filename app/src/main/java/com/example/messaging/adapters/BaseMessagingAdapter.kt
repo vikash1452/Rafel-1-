@@ -44,14 +44,12 @@ abstract class BaseMessagingAdapter(val platform: AppPlatform) {
         val resolved = intent.resolveActivity(pm) != null
         android.util.Log.i("RAFEL_MESSAGE_TRACE", "Stage 7: PackageManager resolves intent = $resolved")
 
-        return try {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(intent)
-            android.util.Log.i("RAFEL_MESSAGE_TRACE", "Stage 7 success: startActivity() succeeded for package $pkg")
-            true
-        } catch (e: Exception) {
-            android.util.Log.e("RAFEL_MESSAGE_TRACE", "Stage 7 failed: startActivity() threw exception: ${e.message}", e)
-            false
+        val launched = com.example.phone.PhoneControlManager.startActivitySafe(context, intent)
+        if (launched) {
+            android.util.Log.i("RAFEL_MESSAGE_TRACE", "Stage 7 success: startActivitySafe() succeeded for package $pkg")
+        } else {
+            android.util.Log.e("RAFEL_MESSAGE_TRACE", "Stage 7 failed: startActivitySafe() failed for package $pkg")
         }
+        return launched
     }
 }

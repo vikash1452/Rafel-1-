@@ -1153,7 +1153,19 @@ class RafelConversationManager private constructor(private val appContext: Conte
         return when (intent) {
             AssistantIntent.OPEN_APP -> "Okay, ${target ?: "app"} open kar rahi hoon."
             AssistantIntent.CALL_CONTACT -> "${target ?: "Contact"} ko call mila rahi hoon."
-            AssistantIntent.SEND_WHATSAPP -> "WhatsApp mein message taiyar hai. Check karke Send dabao."
+            AssistantIntent.SEND_WHATSAPP -> when {
+                execResult.startsWith("SUCCESS: Message sent on WhatsApp") ->
+                    execResult.removePrefix("SUCCESS: ")
+                execResult.startsWith("NOT_INSTALLED:") ||
+                    execResult.startsWith("NOT_FOUND:") ||
+                    execResult.startsWith("PERMISSION_DENIED:") ||
+                    execResult.startsWith("AMBIGUOUS:") ||
+                    execResult.startsWith("ERROR:") ->
+                    execResult.substringAfter(": ").ifBlank { execResult }
+                execResult.contains("draft", ignoreCase = true) ->
+                    execResult.removePrefix("SUCCESS: ")
+                else -> "WhatsApp chat opened with message draft—tap Send to deliver."
+            }
             AssistantIntent.SEND_SMS -> "SMS draft ready kar diya hai."
             AssistantIntent.COMPOSE_MESSAGE -> execResult.removePrefix("SUCCESS: ").removePrefix("LIMITATION: ")
             AssistantIntent.READ_MESSAGES,
@@ -1205,7 +1217,11 @@ class RafelConversationManager private constructor(private val appContext: Conte
                 .removePrefix("CLIPBOARD_EMPTY: ")
                 .removePrefix("CLIPBOARD_RESTRICTED: ")
             AssistantIntent.SEND_EMAIL -> "Email draft open kar diya."
-            AssistantIntent.SEARCH_YOUTUBE -> "YouTube par search kar rahi hoon."
+            AssistantIntent.SEARCH_YOUTUBE -> when {
+                execResult.startsWith("ERROR:") -> execResult.removePrefix("ERROR: ")
+                execResult.startsWith("SUCCESS:") -> execResult.removePrefix("SUCCESS: ")
+                else -> "YouTube par '${target ?: ""}' search khol diya hai."
+            }
             else -> "Ho gaya!"
         }
     }

@@ -289,20 +289,28 @@ object ToolSafetyGate {
 
             "sendWhatsAppMessage" -> {
                 val matched = matchingIntent(AssistantIntent.SEND_WHATSAPP)
-                val hasWhatsAppKeyword = lowerTranscript.contains("whatsapp") ||
-                    lowerTranscript.contains("व्हाट्सएप") ||
-                    lowerTranscript.contains("व्हाट्सऐप")
+                val normalizedWaTranscript = lowerTranscript
+                    .replace("what's app", "whatsapp")
+                    .replace("what s app", "whatsapp")
+                    .replace("whats app", "whatsapp")
+                    .replace("व्हाट्स ऐप", "व्हाट्सएप")
+                val hasWhatsAppKeyword = listOf(
+                    "whatsapp", "व्हाट्सएप", "व्हाट्सऐप", "वॉट्सऐप", "वाट्सएप"
+                ).any { normalizedWaTranscript.contains(it) }
                 val whatsAppMessagingVerbs = listOf(
-                    "message", "msg", "bhejo", "karo", "send", "likho",
-                    "मैसेज", "भेजो", "करो", "लिखो"
+                    "message", "msg", "bhejo", "bhej", "karo", "kar do", "send",
+                    "likho", "likh", "bol do", "bolo", "text",
+                    "मैसेज", "संदेश", "भेजो", "भेज", "करो", "लिखो", "लिख", "बोल", "बोलो"
                 )
                 val isPureAppLaunch = semanticResult.intent == AssistantIntent.OPEN_APP &&
-                    listOf("message", "msg", "bhejo", "send", "likho", "मैसेज", "भेजो", "लिखो")
-                        .none { lowerTranscript.contains(it) }
+                    listOf(
+                        "message", "msg", "bhejo", "bhej", "send", "likho", "likh", "bol do", "bolo",
+                        "मैसेज", "संदेश", "भेजो", "भेज", "लिखो", "लिख", "बोल"
+                    ).none { normalizedWaTranscript.contains(it) }
                 val hasExplicitWhatsAppMessaging = semanticResult.intent != AssistantIntent.GREETING &&
                     !isPureAppLaunch &&
                     hasWhatsAppKeyword &&
-                    whatsAppMessagingVerbs.any { lowerTranscript.contains(it) }
+                    whatsAppMessagingVerbs.any { normalizedWaTranscript.contains(it) }
                 val isWhatsAppIntent = matched != null || hasExplicitWhatsAppMessaging
                 val effectiveTarget = args["contactName"]?.jsonPrimitive?.content
                     ?: args["recipient"]?.jsonPrimitive?.content
@@ -504,10 +512,23 @@ object ToolSafetyGate {
 
             "searchYouTube" -> {
                 val matchedYt = matchingIntent(AssistantIntent.SEARCH_YOUTUBE)
+                val normalizedYtTranscript = lowerTranscript
+                    .replace("you tube", "youtube")
+                    .replace("यू ट्यूब", "यूट्यूब")
+                val hasYtKeyword = normalizedYtTranscript.contains("youtube") ||
+                    Regex("\\byt\\b").containsMatchIn(normalizedYtTranscript) ||
+                    normalizedYtTranscript.contains("यूट्यूब")
+                val ytActionVerbs = listOf(
+                    "search", "find", "play", "chalao", "bajaao", "bajao", "dikhao", "nikalo",
+                    "lagao", "sunao", "dhoondho", "dhundo", "khojo", "खोल के search",
+                    "सर्च", "ढूंढो", "खोजो", "दिखाओ", "निकालो", "लगाओ", "चलाओ", "सुनाओ", "बजाओ"
+                )
+                val isPureYtAppOpen = semanticResult.intent == AssistantIntent.OPEN_APP &&
+                    ytActionVerbs.none { normalizedYtTranscript.contains(it) }
                 val hasCompoundYtSearch = semanticResult.intent != AssistantIntent.GREETING &&
-                    (lowerTranscript.contains("youtube") || lowerTranscript.contains("yt") || lowerTranscript.contains("यूट्यूब")) &&
-                    (lowerTranscript.contains("search") || lowerTranscript.contains("सर्च") ||
-                        lowerTranscript.contains("dhoondho") || lowerTranscript.contains("ढूंढो"))
+                    !isPureYtAppOpen &&
+                    hasYtKeyword &&
+                    ytActionVerbs.any { normalizedYtTranscript.contains(it) }
                 val effectiveQuery = args["query"]?.jsonPrimitive?.content ?: matchedYt?.target ?: queryTarget
                 val isAllowed = (matchedYt != null || hasCompoundYtSearch) && !effectiveQuery.isNullOrBlank()
 

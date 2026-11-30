@@ -61,6 +61,8 @@ internal fun WorkMessagesSettingsSection(
     var customTemplate by remember { mutableStateOf(autoReplyManager.getCustomTemplate()) }
     var skipGroups by remember { mutableStateOf(autoReplyManager.isSkipGroupsEnabled()) }
     var isDrivingModeEnabled by remember { mutableStateOf(VoiceConfig.isDrivingModeEnabled(context)) }
+    var isWhatsAppAutoSendEnabled by remember { mutableStateOf(VoiceConfig.isWhatsAppAutoSendEnabled(context)) }
+    val isAccessibilityServiceOn = com.example.accessibility.RafelAccessibilityService.instance != null
     var hasPhoneState by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
@@ -111,6 +113,57 @@ internal fun WorkMessagesSettingsSection(
                     isBadgePositive = true,
                     onClick = { showMessagingDialog = true }
                 )
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.08f), modifier = Modifier.padding(vertical = 8.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Auto-Send WhatsApp via Accessibility",
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp
+                        )
+                        Text(
+                            text = if (isAccessibilityServiceOn) {
+                                "Verifies draft in WhatsApp and taps Send automatically on your command"
+                            } else {
+                                "Requires Rafel Accessibility Service ON in System & Security"
+                            },
+                            color = Color.White.copy(alpha = 0.65f),
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
+                    Switch(
+                        checked = isWhatsAppAutoSendEnabled && isAccessibilityServiceOn,
+                        onCheckedChange = { checked ->
+                            if (checked && !isAccessibilityServiceOn) {
+                                Toast.makeText(
+                                    context,
+                                    "Turn ON Rafel Accessibility Service first in System & Security",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                VoiceConfig.setWhatsAppAutoSendEnabled(context, false)
+                                isWhatsAppAutoSendEnabled = false
+                            } else {
+                                isWhatsAppAutoSendEnabled = checked
+                                VoiceConfig.setWhatsAppAutoSendEnabled(context, checked)
+                            }
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.Black,
+                            checkedTrackColor = SettingsGold
+                        ),
+                        modifier = Modifier.testTag("toggle_whatsapp_auto_send")
+                    )
+                }
 
                 HorizontalDivider(color = Color.White.copy(alpha = 0.08f), modifier = Modifier.padding(vertical = 8.dp))
 

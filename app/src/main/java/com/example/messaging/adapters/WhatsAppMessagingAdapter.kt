@@ -43,7 +43,9 @@ class WhatsAppMessagingAdapter(isBusiness: Boolean = false) : BaseMessagingAdapt
             listOf(platform.primaryPackage) + platform.alternatePackages
         ) ?: return ComposeResult.NotInstalled(platform, platform.primaryPackage)
 
-        val cleanPhone = phoneNumber?.replace(Regex("[^0-9+]"), "") ?: ""
+        val cleanPhone = phoneNumber?.let {
+            com.example.phone.PhoneControlManager.normalizeWhatsAppPhoneNumber(it, context)
+        }.orEmpty()
 
         if (cleanPhone.isBlank()) {
             return ComposeResult.Error(
@@ -64,7 +66,7 @@ class WhatsAppMessagingAdapter(isBusiness: Boolean = false) : BaseMessagingAdapt
                 recipientName = recipientName,
                 messageText = message,
                 targetPackage = installedPkg,
-                explanation = "WhatsApp chat opened for $recipientName with prepared message draft. Tap Send in WhatsApp to deliver."
+                explanation = "WhatsApp chat opened for $recipientName with message draft—tap Send to deliver."
             )
         } else {
             ComposeResult.Error(

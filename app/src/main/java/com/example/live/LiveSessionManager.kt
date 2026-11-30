@@ -175,7 +175,7 @@ class LiveSessionManager(
             })
             add(buildJsonObject {
                 put("name", "sendWhatsAppMessage")
-                put("description", "Send a WhatsApp message to a specific contact with text.")
+                put("description", "Open or send a WhatsApp message to a specific contact with text.")
                 putJsonObject("parameters") {
                     put("type", "OBJECT")
                     putJsonObject("properties") {
@@ -185,6 +185,10 @@ class LiveSessionManager(
                         }
                         putJsonObject("message") {
                             put("type", "STRING")
+                        }
+                        putJsonObject("sendNow") {
+                            put("type", "BOOLEAN")
+                            put("description", "Optional. Set true only when the user explicitly commanded sending immediately and Accessibility auto-send is available.")
                         }
                     }
                     putJsonArray("required") { add("contactName"); add("message") }
@@ -1322,13 +1326,15 @@ class LiveSessionManager(
             com.example.voice.VoiceBehaviorSettings.VOICE_DELIVERY_DIRECTIVE + "\n\n" + """
 PHONE TOOLS (SILENT & NATURAL):
 - Default to normal conversation. Greetings or casual talk ("Hello", "Hi", "Hey Rafel", "Hello Rahul", "Kya haal hai") NEVER call any tool—"Hello" never means "Call".
-- Only call tools on an explicit action verb: `searchAndCallContact` (call/phone lagao), `openApp` (open/kholo), `sendWhatsAppMessage` (WhatsApp bhejo), `composeMessage` (Instagram/Telegram/Messenger/Signal/SMS draft), `readRecentMessages`, `explainMessage`, `sendSms`, `describeScreen`, `setAlarm`, `setTimer`, `toggleDeviceSetting`, `controlMedia`, `getDeviceStatus`, `saveNote`, `getNotes`, `setReminder`, `readScreenText`, `accessibilityGesture`, `getRecentCalls`, `startCameraVision`, `stopCameraVision`, `captureCameraSnapshot`, `announceIncomingCall`, `handleIncomingCallAction`, `setDrivingMode`, `runRoutine`, `getDailyBriefing`, `deepLinkAction`, `readClipboard`, `writeClipboard`, `logExpense`, `getExpenseSummary`, `saveUserRule`, `listUserRules`, `deleteUserRule`, `runMacro`, `scanQrBarcode`, `flipCamera`, `playMusicVibe`, `showWhiteboard`, `scheduleDailyTask`, `openInBrowser`, `configureAutoReply`, `summarizeGroupMessages`, `triggerSos` (ONLY on explicit emergency SOS command).
+- Only call tools on an explicit action verb: `searchAndCallContact` (call/phone lagao), `openApp` (open/kholo), `searchYouTube` (YouTube par video/song search karo), `sendWhatsAppMessage` (WhatsApp bhejo), `composeMessage` (Instagram/Telegram/Messenger/Signal/SMS draft), `readRecentMessages`, `explainMessage`, `sendSms`, `describeScreen`, `setAlarm`, `setTimer`, `toggleDeviceSetting`, `controlMedia`, `getDeviceStatus`, `saveNote`, `getNotes`, `setReminder`, `readScreenText`, `accessibilityGesture`, `getRecentCalls`, `startCameraVision`, `stopCameraVision`, `captureCameraSnapshot`, `announceIncomingCall`, `handleIncomingCallAction`, `setDrivingMode`, `runRoutine`, `getDailyBriefing`, `deepLinkAction`, `readClipboard`, `writeClipboard`, `logExpense`, `getExpenseSummary`, `saveUserRule`, `listUserRules`, `deleteUserRule`, `runMacro`, `scanQrBarcode`, `flipCamera`, `playMusicVibe`, `showWhiteboard`, `scheduleDailyTask`, `openInBrowser`, `configureAutoReply`, `summarizeGroupMessages`, `triggerSos` (ONLY on explicit emergency SOS command).
+- YouTube rule: Whenever the user asks to search, play, show, or find a video/song on YouTube (e.g. "YouTube par Arijit Singh dikhao", "YouTube par DJ song search karo", "play lofi on YouTube"), ALWAYS call `searchYouTube(query)`—NEVER call `googleSearch` or plain `openApp("YouTube")`.
 - Follow-up context: When user says "usi ko" / "usko" / "him" / "her" / "them" right after checking recent calls or messaging/calling someone, use that contact name (or pass the pronoun so the phone controller resolves it).
 - Execute tools silently without announcing your plan. Never invent phone numbers or dial 121; always pass the exact spoken `contactName`.
 - After a tool returns, reply casually and truthfully like a friend in 1 short sentence:
   * `openApp` SUCCESS -> "[App] khol diya!" | NOT_INSTALLED -> tell them it's not installed and they can grab it from Play Store (don't blame a technical error).
+  * `searchYouTube` SUCCESS -> confirm YouTube par search khol diya hai.
   * `searchAndCallContact` SUCCESS -> casually confirm the dialer/call is up | AMBIGUOUS -> ask which contact | NOT_FOUND -> say you couldn't find that contact.
-  * `sendWhatsAppMessage` SUCCESS -> say WhatsApp khul gaya hai aur message ready hai, bas Send daba dena (never claim it's already sent) | NOT_INSTALLED -> say WhatsApp isn't installed.
+  * `sendWhatsAppMessage` -> reply strictly matching the returned result: if it says `Message sent on WhatsApp` -> confirm WhatsApp par message bhej diya hai; if it says `draft` / `tap Send` -> say WhatsApp khul gaya hai aur message ready hai, bas Send daba dena (never claim it was sent unless the tool confirmed it was sent); if `NOT_INSTALLED` -> say WhatsApp isn't installed.
   * Other tools (camera vision, QR scan, camera flip, custom user rules, UI macros, music vibes, study whiteboard, daily scheduled tasks, mini browser, auto-reply, group digest, SOS, incoming call actions, driving mode, routines, briefing, deep-links, clipboard, expenses, alarms, timers, reminders, notes, settings) -> reply naturally and truthfully based on the returned result.
         """.trimIndent()
 

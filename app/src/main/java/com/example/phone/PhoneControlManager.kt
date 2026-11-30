@@ -1,7 +1,9 @@
 package com.example.phone
 
 import android.Manifest
+import android.app.ActivityOptions
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
@@ -106,6 +108,265 @@ class PhoneControlManager(private val context: Context) {
             val action = _pendingAction.value ?: return "No pending action to confirm."
             _pendingAction.value = null
             return action.onConfirm()
+        }
+
+        /**
+         * Background-safe Activity launcher supporting API 34+ BAL options and PendingIntent fallback.
+         * Returns false immediately on ActivityNotFoundException so callers can run clean fallbacks.
+         */
+        fun startActivitySafe(context: Context, intent: Intent): Boolean {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            return try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    val opts = ActivityOptions.makeBasic().apply {
+                        setPendingIntentBackgroundActivityStartMode(
+                            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                        )
+                    }
+                    try {
+                        context.startActivity(intent, opts.toBundle())
+                        true
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        false
+                    } catch (_: Exception) {
+                        try {
+                            val pi = PendingIntent.getActivity(
+                                context,
+                                (System.currentTimeMillis() and 0x7FFFFFFF).toInt(),
+                                intent,
+                                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                            )
+                            pi.send(context, 0, null, null, null, null, opts.toBundle())
+                            true
+                        } catch (_: Exception) {
+                            false
+                        }
+                    }
+                } else {
+                    context.startActivity(intent)
+                    true
+                }
+            } catch (_: android.content.ActivityNotFoundException) {
+                false
+            } catch (_: Exception) {
+                try {
+                    val pi = PendingIntent.getActivity(
+                        context,
+                        (System.currentTimeMillis() and 0x7FFFFFFF).toInt(),
+                        intent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                    pi.send()
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+            }
+        }
+
+        private val COUNTRY_ISO_TO_CALLING_CODE = mapOf(
+            "IN" to "91",
+            "US" to "1",
+            "CA" to "1",
+            "GB" to "44",
+            "AE" to "971",
+            "AU" to "61",
+            "SG" to "65",
+            "SA" to "966",
+            "DE" to "49",
+            "FR" to "33",
+            "PK" to "92",
+            "BD" to "880",
+            "NP" to "977",
+            "LK" to "94",
+            "MY" to "60",
+            "ID" to "62",
+            "PH" to "63",
+            "JP" to "81"
+        )
+
+        fun resolveSimOrNetworkCallingCode(context: Context?): String? {
+            if (context == null) return null
+            val tm = runCatching {
+                context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+            }.getOrNull()
+            val iso = listOfNotNull(
+                runCatching { tm?.simCountryIso }.getOrNull(),
+                runCatching { tm?.networkCountryIso }.getOrNull()
+            ).map { it.trim().uppercase(Locale.ROOT) }
+                .firstOrNull { it.length == 2 }
+            return iso?.let { COUNTRY_ISO_TO_CALLING_CODE[it] }
+        }
+
+        /**
+         * Normalizes a phone number into digits-only country-code-prefixed format for WhatsApp
+         * `https://api.whatsapp.com/send?phone=...`.
+         * - Strips spaces, dashes, parentheses, and non-digit symbols.
+         * - Converts leading `00` to digits-only international number.
+         * - Drops leading `0` on 11-digit local numbers (`0XXXXXXXXXX`).
+         * - Prepends SIM/device country calling code (e.g. `91` for IN, falling back to `91` for
+         *   10-digit Indian mobile numbers `[6-9]\d{9}`) when no country code is present.
+         */
+        fun normalizeWhatsAppPhoneNumber(
+            rawPhone: String,
+            context: Context? = null,
+            countryCallingCodeOverride: String? = null
+        ): String {
+            val trimmed = rawPhone.trim()
+            if (trimmed.isBlank()) return ""
+
+            val compact = trimmed.replace(Regex("[\\s\\-().]"), "")
+            val hasExplicitInternationalPrefix = compact.startsWith("+") || compact.startsWith("00")
+            var digits = compact.replace(Regex("[^0-9]"), "")
+            if (digits.isBlank()) return ""
+
+            if (compact.startsWith("00") && digits.length > 2) {
+                digits = digits.substring(2)
+            }
+
+            if (hasExplicitInternationalPrefix) {
+                return digits
+            }
+
+            // 11-digit local trunk format: 0XXXXXXXXXX -> drop leading 0
+            if (digits.length == 11 && digits.startsWith("0")) {
+                digits = digits.substring(1)
+            }
+
+            // 10-digit local number without country code -> prepend country calling code
+            if (digits.length == 10) {
+                val overrideCode = countryCallingCodeOverride?.replace(Regex("[^0-9]"), "")?.takeIf { it.isNotBlank() }
+                val simOrNetCode = resolveSimOrNetworkCallingCode(context)
+                val localeIso = Locale.getDefault().country.uppercase(Locale.ROOT)
+                val localeCode = COUNTRY_ISO_TO_CALLING_CODE[localeIso]
+                val isIndianMobilePattern = digits.matches(Regex("^[6-9]\\d{9}$"))
+
+                val callingCode = when {
+                    overrideCode != null -> overrideCode
+                    simOrNetCode != null -> simOrNetCode
+                    localeIso == "IN" -> "91"
+                    isIndianMobilePattern -> "91"
+                    localeCode != null -> localeCode
+                    else -> "91"
+                }
+                return "$callingCode$digits"
+            }
+
+            return digits
+        }
+
+        private val DEVANAGARI_VOWELS = mapOf(
+            'अ' to "a", 'आ' to "aa", 'इ' to "i", 'ई' to "ee", 'उ' to "u", 'ऊ' to "oo",
+            'ऋ' to "ri", 'ए' to "e", 'ऐ' to "ai", 'ओ' to "o", 'औ' to "au", 'ऑ' to "o", 'ऍ' to "e"
+        )
+
+        private val DEVANAGARI_MATRAS = mapOf(
+            'ा' to "a", 'ि' to "i", 'ी' to "i", 'ु' to "u", 'ू' to "u",
+            'ृ' to "ri", 'े' to "e", 'ै' to "ai", 'ो' to "o", 'ौ' to "au",
+            'ॉ' to "o", 'ॅ' to "e"
+        )
+
+        private val DEVANAGARI_CONSONANTS = mapOf(
+            'क' to "k", 'ख' to "kh", 'ग' to "g", 'घ' to "gh", 'ङ' to "ng",
+            'च' to "ch", 'छ' to "chh", 'ज' to "j", 'झ' to "jh", 'ञ' to "ny",
+            'ट' to "t", 'ठ' to "th", 'ड' to "d", 'ढ' to "dh", 'ण' to "n",
+            'त' to "t", 'थ' to "th", 'द' to "d", 'ध' to "dh", 'न' to "n",
+            'प' to "p", 'फ' to "ph", 'ब' to "b", 'भ' to "bh", 'म' to "m",
+            'य' to "y", 'र' to "r", 'ल' to "l", 'ळ' to "l", 'व' to "v",
+            'श' to "sh", 'ष' to "sh", 'स' to "s", 'ह' to "h",
+            'क़' to "k", 'ख़' to "kh", 'ग़' to "g", 'ज़' to "z", 'ड़' to "d", 'ढ़' to "dh", 'फ़' to "f", 'य़' to "y"
+        )
+
+        /**
+         * Transliterates Hindi Devanagari script into clean Latin characters with Hindi schwa deletion
+         * so cross-script contact lookups ("राहुल" <-> "Rahul", "प्रिया" <-> "Priya") match accurately.
+         */
+        fun transliterateDevanagariToLatin(input: String): String {
+            val normalized = java.text.Normalizer.normalize(input, java.text.Normalizer.Form.NFC)
+            val sb = StringBuilder(normalized.length * 2)
+            var i = 0
+            while (i < normalized.length) {
+                val ch = normalized[i]
+                when {
+                    ch in DEVANAGARI_VOWELS -> {
+                        sb.append(DEVANAGARI_VOWELS[ch])
+                    }
+                    ch in DEVANAGARI_CONSONANTS -> {
+                        var base = DEVANAGARI_CONSONANTS[ch]!!
+                        // Handle nukta combining mark (़)
+                        if (i + 1 < normalized.length && normalized[i + 1] == '़') {
+                            base = when (ch) {
+                                'ज' -> "z"
+                                'फ' -> "f"
+                                'क' -> "q"
+                                'ड' -> "d"
+                                'ढ' -> "dh"
+                                else -> base
+                            }
+                            i++
+                        }
+                        sb.append(base)
+                        val next = normalized.getOrNull(i + 1)
+                        when {
+                            next == '्' -> {
+                                // Halant suppresses inherent vowel
+                                i++
+                            }
+                            next != null && next in DEVANAGARI_MATRAS -> {
+                                sb.append(DEVANAGARI_MATRAS[next])
+                                i++
+                            }
+                            next != null && (next in DEVANAGARI_CONSONANTS || next == 'ं' || next == 'ँ' || next == 'ः') -> {
+                                // Medial consonant keeps inherent schwa 'a'
+                                sb.append('a')
+                            }
+                            // Word-final consonant drops inherent schwa
+                        }
+                    }
+                    ch == 'ं' || ch == 'ँ' -> sb.append('n')
+                    ch == 'ः' -> sb.append('h')
+                    ch == '़' || ch == '्' -> { /* handled above */ }
+                    else -> sb.append(ch)
+                }
+                i++
+            }
+            return sb.toString().lowercase(Locale.ROOT)
+        }
+
+        /**
+         * Produces a phonetic Latin comparison key tolerant of Devanagari <-> Latin spelling
+         * differences (e.g. "पूजा" == "Pooja" == "Puja", "राहुल" == "Rahul", "दीपक" == "Deepak").
+         */
+        fun phoneticContactKey(input: String): String {
+            val latin = transliterateDevanagariToLatin(input)
+                .lowercase(Locale.ROOT)
+                .replace(Regex("[^a-z0-9\\s]"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (latin.isBlank()) return ""
+            return latin.split(" ").joinToString(" ") { word ->
+                var w = word
+                    .replace("aa", "a")
+                    .replace("ee", "i")
+                    .replace("ii", "i")
+                    .replace("oo", "u")
+                    .replace("uu", "u")
+                    .replace("ph", "f")
+                    .replace("bh", "b")
+                    .replace("dh", "d")
+                    .replace("gh", "g")
+                    .replace("kh", "k")
+                    .replace("th", "t")
+                    .replace("sh", "s")
+                    .replace("w", "v")
+                    .replace("q", "k")
+                    .replace("z", "j")
+                w = w.replace(Regex("([a-z])\\1+"), "$1")
+                if (w.length > 2 && w.endsWith("y")) {
+                    w = w.dropLast(1) + "i"
+                }
+                w
+            }
         }
     }
 
@@ -383,11 +644,19 @@ class PhoneControlManager(private val context: Context) {
     /**
      * WhatsApp Tool implementation:
      * - Checks if WhatsApp or WhatsApp Business is installed
-     * - Resolves contact recipient
-     * - Opens official WhatsApp deep link to compose screen
-     * - Reports truthful result (chat opened, user taps send)
+     * - Resolves contact recipient (with Devanagari <-> Latin cross-script matching & WhatsApp profile fallback)
+     * - Normalizes phone number with country code for `https://api.whatsapp.com/send?phone=...&text=...`
+     * - Uses background-safe launcher (`startActivitySafe`)
+     * - If Accessibility Service is active AND opt-in auto-send is enabled (or `sendNow = true`),
+     *   verifies draft in `:id/entry`, clicks `:id/send`, and verifies box cleared before claiming sent
+     * - Falls back to Accessibility in-app WhatsApp search if contact number isn't found or READ_CONTACTS is off
+     * - Always reports truthful status (sent vs draft opened)
      */
-    suspend fun openWhatsAppChat(contactName: String, message: String): String = withContext(Dispatchers.IO) {
+    suspend fun openWhatsAppChat(
+        contactName: String,
+        message: String,
+        sendNow: Boolean = false
+    ): String = withContext(Dispatchers.IO) {
         val resolvedName = resolveFollowUpContact(contactName)
         if (isFollowUpPronoun(resolvedName)) {
             return@withContext "NOT_FOUND: Kaunse contact ko WhatsApp message karna hai? Pehle kisi ka naam batao."
@@ -407,26 +676,47 @@ class PhoneControlManager(private val context: Context) {
             return@withContext "NOT_INSTALLED: WhatsApp is not installed on this device. Please install WhatsApp from the Google Play Store."
         }
 
+        val targetPackage = if (isStandardInstalled) "com.whatsapp" else "com.whatsapp.w4b"
+        val isAccessibilityActive = RafelAccessibilityService.instance != null
+        val shouldAutoSend = isAccessibilityActive && (VoiceConfig.isWhatsAppAutoSendEnabled(context) || sendNow)
+
         val isRawNumber = resolvedName.replace(Regex("[^0-9+]"), "").length >= 3 &&
                 resolvedName.matches(Regex("^[0-9+\\-*#\\s()]+$"))
 
-        if (!isRawNumber) {
-            val hasContactsPermission = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.READ_CONTACTS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!hasContactsPermission) {
-                return@withContext "PERMISSION_DENIED: READ_CONTACTS permission is required to find '$resolvedName'. Please grant Contacts permission in Settings."
+        val hasContactsPermission = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_CONTACTS
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (!isRawNumber && !hasContactsPermission) {
+            // Accessibility in-app WhatsApp search fallback when READ_CONTACTS isn't granted
+            if (isAccessibilityActive) {
+                return@withContext runWhatsAppInAppSearchFallback(
+                    targetPackage = targetPackage,
+                    contactName = resolvedName,
+                    message = message,
+                    autoSend = shouldAutoSend
+                )
             }
+            return@withContext "PERMISSION_DENIED: READ_CONTACTS permission is required to find '$resolvedName'. Please grant Contacts permission in Settings."
         }
 
         val matches = if (isRawNumber) {
-            listOf(Pair(resolvedName.trim(), resolvedName.replace(Regex("[^0-9+]"), "")))
+            listOf(Pair(resolvedName.trim(), resolvedName.trim()))
         } else {
             findContacts(resolvedName)
         }
 
         if (matches.isEmpty()) {
+            // Accessibility in-app WhatsApp search fallback when Contacts lookup finds no number
+            if (isAccessibilityActive) {
+                return@withContext runWhatsAppInAppSearchFallback(
+                    targetPackage = targetPackage,
+                    contactName = resolvedName,
+                    message = message,
+                    autoSend = shouldAutoSend
+                )
+            }
             return@withContext "NOT_FOUND: Could not find a contact matching '$resolvedName' to open WhatsApp."
         }
 
@@ -439,30 +729,76 @@ class PhoneControlManager(private val context: Context) {
         val displayName = target.first
         val phoneNumber = target.second
         updateLastActiveContact(displayName)
-        val cleanNumber = phoneNumber.replace(Regex("[^0-9+]"), "")
+        val normalizedPhone = normalizeWhatsAppPhoneNumber(phoneNumber, context)
+        if (normalizedPhone.isBlank()) {
+            return@withContext "NOT_FOUND: '$displayName' ka valid phone number nahi mila."
+        }
 
-        val targetPackage = if (isStandardInstalled) "com.whatsapp" else "com.whatsapp.w4b"
+        val uri = Uri.parse("https://api.whatsapp.com/send?phone=$normalizedPhone&text=" + Uri.encode(message))
+        val directIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+            setPackage(targetPackage)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
 
-        return@withContext try {
-            val uri = Uri.parse("https://api.whatsapp.com/send?phone=$cleanNumber&text=" + Uri.encode(message))
-            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-                setPackage(targetPackage)
+        val launched = startActivitySafe(context, directIntent) || run {
+            val fallbackIntent = Intent(Intent.ACTION_VIEW, uri).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(intent)
-            "SUCCESS: WhatsApp chat opened for $displayName with message draft: \"$message\". Tap Send in WhatsApp to deliver."
-        } catch (e: Exception) {
-            try {
-                // Fallback without package lock if specific intent failed
-                val fallbackUri = Uri.parse("https://api.whatsapp.com/send?phone=$cleanNumber&text=" + Uri.encode(message))
-                val fallbackIntent = Intent(Intent.ACTION_VIEW, fallbackUri).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(fallbackIntent)
-                "SUCCESS: WhatsApp chat opened for $displayName with message draft: \"$message\". Tap Send in WhatsApp to deliver."
-            } catch (e2: Exception) {
-                "ERROR: WhatsApp could not be opened: ${e2.message}"
+            startActivitySafe(context, fallbackIntent)
+        }
+
+        if (!launched) {
+            return@withContext "ERROR: WhatsApp could not be opened."
+        }
+
+        if (message.isNotBlank() && shouldAutoSend) {
+            val autoResult = RafelAccessibilityService.autoSendWhatsAppDraft(
+                targetPackage = targetPackage,
+                expectedDraft = message,
+                timeoutMs = 3200L
+            )
+            if (autoResult.status == RafelAccessibilityService.WhatsAppAutoSendStatus.SENT_VERIFIED) {
+                return@withContext "SUCCESS: Message sent on WhatsApp to $displayName."
             }
+        }
+
+        return@withContext if (message.isNotBlank()) {
+            "WhatsApp chat opened for $displayName with message draft—tap Send to deliver."
+        } else {
+            "SUCCESS: WhatsApp chat opened for $displayName."
+        }
+    }
+
+    private suspend fun runWhatsAppInAppSearchFallback(
+        targetPackage: String,
+        contactName: String,
+        message: String,
+        autoSend: Boolean
+    ): String {
+        val launchIntent = context.packageManager.getLaunchIntentForPackage(targetPackage)
+            ?: return "ERROR: Could not launch WhatsApp for in-app search."
+        if (!startActivitySafe(context, launchIntent)) {
+            return "ERROR: WhatsApp could not be launched."
+        }
+        val result = RafelAccessibilityService.sendOrDraftViaWhatsAppSearch(
+            targetPackage = targetPackage,
+            contactName = contactName,
+            message = message,
+            autoSend = autoSend
+        )
+        return when (result.status) {
+            RafelAccessibilityService.WhatsAppAutoSendStatus.SENT_VERIFIED -> {
+                updateLastActiveContact(contactName)
+                "SUCCESS: Message sent on WhatsApp to $contactName."
+            }
+            RafelAccessibilityService.WhatsAppAutoSendStatus.DRAFT_OPEN_NOT_SENT -> {
+                updateLastActiveContact(contactName)
+                "WhatsApp chat opened for $contactName with message draft—tap Send to deliver."
+            }
+            RafelAccessibilityService.WhatsAppAutoSendStatus.CHAT_NOT_FOUND ->
+                "NOT_FOUND: Could not find '$contactName' in Contacts or WhatsApp search."
+            RafelAccessibilityService.WhatsAppAutoSendStatus.ACCESSIBILITY_OFF ->
+                "NOT_FOUND: Could not find '$contactName' in Contacts."
         }
     }
 
@@ -534,54 +870,120 @@ class PhoneControlManager(private val context: Context) {
             return emptyList()
         }
 
+        val cleanPattern = java.text.Normalizer.normalize(namePattern, java.text.Normalizer.Form.NFC)
+            .lowercase(Locale.ROOT)
+            .replace(Regex("[^\\p{L}\\p{M}\\p{N}\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        val searchWords = cleanPattern.split(" ").filter { it.isNotEmpty() }
+        val phoneticPattern = phoneticContactKey(namePattern)
+        val phoneticWords = phoneticPattern.split(" ").filter { it.isNotEmpty() }
+
+        fun rankCandidates(candidates: List<Pair<String, String>>): List<Pair<String, String>> {
+            val exactMatches = mutableListOf<Pair<String, String>>()
+            val startsWithMatches = mutableListOf<Pair<String, String>>()
+            val containsMatches = mutableListOf<Pair<String, String>>()
+            val crossScriptExact = mutableListOf<Pair<String, String>>()
+            val crossScriptPartial = mutableListOf<Pair<String, String>>()
+
+            for ((contactName, contactNum) in candidates) {
+                val cleanContact = java.text.Normalizer.normalize(contactName, java.text.Normalizer.Form.NFC)
+                    .lowercase(Locale.ROOT)
+                    .replace(Regex("[^\\p{L}\\p{M}\\p{N}\\s]"), " ")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                if (cleanContact.isEmpty()) continue
+
+                when {
+                    cleanContact == cleanPattern -> exactMatches.add(Pair(contactName, contactNum))
+                    cleanPattern.isNotEmpty() && cleanContact.startsWith(cleanPattern) ->
+                        startsWithMatches.add(Pair(contactName, contactNum))
+                    searchWords.isNotEmpty() && searchWords.all { cleanContact.contains(it) } ->
+                        containsMatches.add(Pair(contactName, contactNum))
+                    phoneticPattern.isNotEmpty() -> {
+                        val contactPhonetic = phoneticContactKey(contactName)
+                        when {
+                            contactPhonetic == phoneticPattern ->
+                                crossScriptExact.add(Pair(contactName, contactNum))
+                            contactPhonetic.startsWith(phoneticPattern) ||
+                                (phoneticWords.isNotEmpty() && phoneticWords.all { contactPhonetic.contains(it) }) ->
+                                crossScriptPartial.add(Pair(contactName, contactNum))
+                        }
+                    }
+                }
+            }
+
+            if (exactMatches.isNotEmpty()) return exactMatches.distinctBy { it.second }
+            if (crossScriptExact.isNotEmpty()) return crossScriptExact.distinctBy { it.second }
+            if (startsWithMatches.isNotEmpty()) return startsWithMatches.distinctBy { it.second }
+            if (containsMatches.isNotEmpty()) return containsMatches.distinctBy { it.second }
+            if (crossScriptPartial.isNotEmpty()) return crossScriptPartial.distinctBy { it.second }
+            return emptyList()
+        }
+
+        // 1. Standard Android Phone Contacts lookup
         try {
             val uri = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
             val projection = arrayOf(
                 ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
                 ContactsContract.CommonDataKinds.Phone.NUMBER
             )
+            val phoneRows = mutableListOf<Pair<String, String>>()
             context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
                 val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
                 val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
-
-                val exactMatches = mutableListOf<Pair<String, String>>()
-                val startsWithMatches = mutableListOf<Pair<String, String>>()
-                val containsMatches = mutableListOf<Pair<String, String>>()
-
-                val cleanPattern = java.text.Normalizer.normalize(namePattern, java.text.Normalizer.Form.NFC)
-                    .lowercase(Locale.ROOT)
-                    .replace(Regex("[^\\p{L}\\p{M}\\p{N}\\s]"), " ")
-                    .replace(Regex("\\s+"), " ")
-                    .trim()
-                val searchWords = cleanPattern.split(" ").filter { it.isNotEmpty() }
-
-                while (cursor.moveToNext()) {
-                    val contactName = cursor.getString(nameIdx) ?: continue
-                    val contactNum = cursor.getString(numIdx) ?: continue
-                    val cleanContact = java.text.Normalizer.normalize(contactName, java.text.Normalizer.Form.NFC)
-                        .lowercase(Locale.ROOT)
-                        .replace(Regex("[^\\p{L}\\p{M}\\p{N}\\s]"), " ")
-                        .replace(Regex("\\s+"), " ")
-                        .trim()
-
-                    if (cleanContact.isEmpty()) continue
-
-                    if (cleanContact == cleanPattern) {
-                        exactMatches.add(Pair(contactName, contactNum))
-                    } else if (cleanPattern.isNotEmpty() && cleanContact.startsWith(cleanPattern)) {
-                        startsWithMatches.add(Pair(contactName, contactNum))
-                    } else if (searchWords.isNotEmpty() && searchWords.all { cleanContact.contains(it) }) {
-                        containsMatches.add(Pair(contactName, contactNum))
+                if (nameIdx >= 0 && numIdx >= 0) {
+                    while (cursor.moveToNext()) {
+                        val contactName = cursor.getString(nameIdx) ?: continue
+                        val contactNum = cursor.getString(numIdx) ?: continue
+                        if (contactNum.isNotBlank()) {
+                            phoneRows.add(Pair(contactName, contactNum))
+                        }
                     }
                 }
-
-                if (exactMatches.isNotEmpty()) return exactMatches.distinctBy { it.second }
-                if (startsWithMatches.isNotEmpty()) return startsWithMatches.distinctBy { it.second }
-                if (containsMatches.isNotEmpty()) return containsMatches.distinctBy { it.second }
             }
+            val phoneMatches = rankCandidates(phoneRows)
+            if (phoneMatches.isNotEmpty()) return phoneMatches
         } catch (e: Exception) {
             RafelLogger.logError("Error reading contacts: ${e.message}")
         }
+
+        // 2. Fallback: Query WhatsApp profile rows in ContactsContract.Data
+        try {
+            val dataUri = ContactsContract.Data.CONTENT_URI
+            val projection = arrayOf(
+                ContactsContract.Data.DISPLAY_NAME,
+                ContactsContract.Data.DATA1,
+                ContactsContract.Data.DATA3
+            )
+            val selection = "${ContactsContract.Data.MIMETYPE} = ?"
+            val selectionArgs = arrayOf("vnd.android.cursor.item/vnd.com.whatsapp.profile")
+            val waRows = mutableListOf<Pair<String, String>>()
+            context.contentResolver.query(dataUri, projection, selection, selectionArgs, null)?.use { cursor ->
+                val nameIdx = cursor.getColumnIndex(ContactsContract.Data.DISPLAY_NAME)
+                val data1Idx = cursor.getColumnIndex(ContactsContract.Data.DATA1)
+                val data3Idx = cursor.getColumnIndex(ContactsContract.Data.DATA3)
+                while (cursor.moveToNext()) {
+                    val displayName = if (nameIdx >= 0) cursor.getString(nameIdx) else null
+                    val rawJid = if (data1Idx >= 0) cursor.getString(data1Idx) else null
+                    val altLabel = if (data3Idx >= 0) cursor.getString(data3Idx) else null
+                    val extractedNum = rawJid
+                        ?.substringBefore("@")
+                        ?.replace(Regex("[^0-9+]"), "")
+                        ?.takeIf { it.length >= 7 }
+                        ?: altLabel?.replace(Regex("[^0-9+]"), "")?.takeIf { it.length >= 7 }
+                        ?: continue
+                    if (!displayName.isNullOrBlank()) {
+                        waRows.add(Pair(displayName, extractedNum))
+                    }
+                }
+            }
+            val waMatches = rankCandidates(waRows)
+            if (waMatches.isNotEmpty()) return waMatches
+        } catch (e: Exception) {
+            RafelLogger.logError("Error reading WhatsApp profile contacts: ${e.message}")
+        }
+
         return emptyList()
     }
 
@@ -590,24 +992,30 @@ class PhoneControlManager(private val context: Context) {
     }
 
     fun searchYouTube(query: String): String {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isBlank()) {
+            return "ERROR: YouTube search query is empty."
+        }
         return try {
-            val appIntent = Intent(Intent.ACTION_SEARCH).apply {
+            val searchUri = Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode(cleanQuery)}")
+            val appIntent = Intent(Intent.ACTION_VIEW, searchUri).apply {
                 setPackage("com.google.android.youtube")
-                putExtra("query", query)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            try {
-                context.startActivity(appIntent)
-                "Searched YouTube for '$query'."
-            } catch (e: Exception) {
-                val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=" + Uri.encode(query))).apply {
+            if (startActivitySafe(context, appIntent)) {
+                "SUCCESS: Searched YouTube for '$cleanQuery'."
+            } else {
+                val webIntent = Intent(Intent.ACTION_VIEW, searchUri).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                context.startActivity(webIntent)
-                "Opened YouTube search in browser for '$query'."
+                if (startActivitySafe(context, webIntent)) {
+                    "SUCCESS: Opened YouTube search in browser for '$cleanQuery'."
+                } else {
+                    "ERROR: Unable to open YouTube search for '$cleanQuery'."
+                }
             }
         } catch (e: Exception) {
-            "Unable to search YouTube: ${e.message}"
+            "ERROR: Unable to search YouTube: ${e.message}"
         }
     }
 

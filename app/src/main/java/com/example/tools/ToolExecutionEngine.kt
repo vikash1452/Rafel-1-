@@ -78,8 +78,9 @@ class ToolExecutionEngine(private val context: Context) {
                 "sendWhatsAppMessage" -> {
                     val contactName = args["contactName"]?.jsonPrimitive?.content ?: return@withContext "Error: Missing contactName"
                     val message = args["message"]?.jsonPrimitive?.content ?: ""
-                    android.util.Log.i("RAFEL_MESSAGE_TRACE", "Stage 3 parsed WhatsApp: contactName length=${contactName.length}, messageLen=${message.length}")
-                    phoneControl.openWhatsAppChat(contactName, message)
+                    val sendNow = args["sendNow"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() ?: false
+                    android.util.Log.i("RAFEL_MESSAGE_TRACE", "Stage 3 parsed WhatsApp: contactName length=${contactName.length}, messageLen=${message.length}, sendNow=$sendNow")
+                    phoneControl.openWhatsAppChat(contactName, message, sendNow)
                 }
                 "composeMessage" -> {
                     val platform = args["platform"]?.jsonPrimitive?.content ?: "WhatsApp"

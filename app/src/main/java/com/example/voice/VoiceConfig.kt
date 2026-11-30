@@ -12,6 +12,7 @@ object VoiceConfig {
     const val KEY_GOOGLE_SEARCH_GROUNDING = "google_search_grounding_enabled"
     const val KEY_WAKE_WORD_ENABLED = "wake_word_enabled"
     const val KEY_DRIVING_MODE = "driving_mode_enabled"
+    const val KEY_WHATSAPP_AUTO_SEND_ACCESSIBILITY = "whatsapp_auto_send_accessibility_enabled"
 
     // Microphone Input (Gemini Live expects 16kHz, 16-bit PCM, Mono)
     const val SAMPLE_RATE_IN = 16000
@@ -251,5 +252,15 @@ object VoiceConfig {
     fun setInAppBrowserEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_IN_APP_BROWSER_ENABLED, enabled).apply()
+    }
+
+    fun isWhatsAppAutoSendEnabled(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_WHATSAPP_AUTO_SEND_ACCESSIBILITY, false)
+    }
+
+    fun setWhatsAppAutoSendEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_WHATSAPP_AUTO_SEND_ACCESSIBILITY, enabled).apply()
     }
 }
