@@ -652,6 +652,172 @@ class LiveSessionManager(
                     }
                 }
             })
+            add(buildJsonObject {
+                put("name", "startCameraVision")
+                put("description", "Start live camera vision streaming so Rafel can see through the camera and answer questions like 'Ye kya hai?' or 'Is bill ka total kitna hai?'.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("mode") {
+                            put("type", "STRING")
+                            put("description", "Optional mode, e.g. 'live'")
+                        }
+                    }
+                }
+            })
+            add(buildJsonObject {
+                put("name", "stopCameraVision")
+                put("description", "Stop live camera vision streaming.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {}
+                }
+            })
+            add(buildJsonObject {
+                put("name", "captureCameraSnapshot")
+                put("description", "Capture a single camera frame and send it to Rafel for immediate visual analysis.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {}
+                }
+            })
+            add(buildJsonObject {
+                put("name", "announceIncomingCall")
+                put("description", "Check and announce who is currently calling on the phone.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {}
+                }
+            })
+            add(buildJsonObject {
+                put("name", "handleIncomingCallAction")
+                put("description", "Silence or decline an incoming call and optionally send a quick WhatsApp or SMS reply.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("action") {
+                            put("type", "STRING")
+                            put("description", "One of: silence, decline, reply")
+                        }
+                        putJsonObject("replyMessage") {
+                            put("type", "STRING")
+                            put("description", "Optional quick reply text, e.g. 'Main baad me call karta hoon'")
+                        }
+                        putJsonObject("channel") {
+                            put("type", "STRING")
+                            put("description", "'whatsapp' or 'sms'")
+                        }
+                    }
+                    putJsonArray("required") { add("action") }
+                }
+            })
+            add(buildJsonObject {
+                put("name", "setDrivingMode")
+                put("description", "Enable or disable Driving / Bike hands-free mode.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("enabled") { put("type", "BOOLEAN") }
+                    }
+                    putJsonArray("required") { add("enabled") }
+                }
+            })
+            add(buildJsonObject {
+                put("name", "runRoutine")
+                put("description", "Run a multi-action routine: 'good_night', 'office_mode', 'study_mode', 'driving_mode', or a saved custom routine.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("routineName") {
+                            put("type", "STRING")
+                            put("description", "Routine key: good_night, office_mode, study_mode, driving_mode")
+                        }
+                        putJsonObject("destination") {
+                            put("type", "STRING")
+                            put("description", "Optional Maps destination for driving_mode")
+                        }
+                    }
+                    putJsonArray("required") { add("routineName") }
+                }
+            })
+            add(buildJsonObject {
+                put("name", "getDailyBriefing")
+                put("description", "Get today's morning daily briefing including calendar events, pending reminders, unread messages, and battery/network status.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {}
+                }
+            })
+            add(buildJsonObject {
+                put("name", "deepLinkAction")
+                put("description", "Open a specific search or action inside Amazon, Flipkart, Spotify, or Google Maps.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("app") {
+                            put("type", "STRING")
+                            put("description", "Target app: amazon, flipkart, spotify, or maps")
+                        }
+                        putJsonObject("action") {
+                            put("type", "STRING")
+                            put("description", "Action type: search or play")
+                        }
+                        putJsonObject("query") {
+                            put("type", "STRING")
+                            put("description", "Search query or place category, e.g. 'nearest petrol pump'")
+                        }
+                    }
+                    putJsonArray("required") { add("app"); add("query") }
+                }
+            })
+            add(buildJsonObject {
+                put("name", "readClipboard")
+                put("description", "Read the current text stored in the device clipboard.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {}
+                }
+            })
+            add(buildJsonObject {
+                put("name", "writeClipboard")
+                put("description", "Copy translated, rewritten, or requested text to the device clipboard.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("text") { put("type", "STRING") }
+                    }
+                    putJsonArray("required") { add("text") }
+                }
+            })
+            add(buildJsonObject {
+                put("name", "logExpense")
+                put("description", "Log one or more expenses (hisab) with amount, category, and optional note or rawText for compound expenses.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("amount") { put("type", "NUMBER") }
+                        putJsonObject("category") { put("type", "STRING") }
+                        putJsonObject("note") { put("type", "STRING") }
+                        putJsonObject("rawText") {
+                            put("type", "STRING")
+                            put("description", "Optional full multi-item expense text like 'Aaj 250 rupaye petrol aur 80 chai me kharch hue'")
+                        }
+                    }
+                }
+            })
+            add(buildJsonObject {
+                put("name", "getExpenseSummary")
+                put("description", "Get total expenses and category breakdown for period: 'today', 'week', 'month', or 'all'.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("period") {
+                            put("type", "STRING")
+                            put("description", "One of: today, week, month, all")
+                        }
+                    }
+                }
+            })
         }
     }
 
@@ -1003,14 +1169,14 @@ class LiveSessionManager(
             com.example.voice.VoiceBehaviorSettings.VOICE_DELIVERY_DIRECTIVE + "\n\n" + """
 PHONE TOOLS (SILENT & NATURAL):
 - Default to normal conversation. Greetings or casual talk ("Hello", "Hi", "Hey Rafel", "Hello Rahul", "Kya haal hai") NEVER call any tool—"Hello" never means "Call".
-- Only call tools on an explicit action verb: `searchAndCallContact` (call/phone lagao), `openApp` (open/kholo), `sendWhatsAppMessage` (WhatsApp bhejo), `composeMessage` (Instagram/Telegram/Messenger/Signal/SMS draft), `readRecentMessages`, `explainMessage`, `sendSms`, `describeScreen`, `setAlarm`, `setTimer`, `toggleDeviceSetting`, `controlMedia`, `getDeviceStatus`, `saveNote`, `getNotes`, `setReminder`, `readScreenText`, `accessibilityGesture`, `getRecentCalls`.
+- Only call tools on an explicit action verb: `searchAndCallContact` (call/phone lagao), `openApp` (open/kholo), `sendWhatsAppMessage` (WhatsApp bhejo), `composeMessage` (Instagram/Telegram/Messenger/Signal/SMS draft), `readRecentMessages`, `explainMessage`, `sendSms`, `describeScreen`, `setAlarm`, `setTimer`, `toggleDeviceSetting`, `controlMedia`, `getDeviceStatus`, `saveNote`, `getNotes`, `setReminder`, `readScreenText`, `accessibilityGesture`, `getRecentCalls`, `startCameraVision`, `stopCameraVision`, `captureCameraSnapshot`, `announceIncomingCall`, `handleIncomingCallAction`, `setDrivingMode`, `runRoutine`, `getDailyBriefing`, `deepLinkAction`, `readClipboard`, `writeClipboard`, `logExpense`, `getExpenseSummary`.
 - Follow-up context: When user says "usi ko" / "usko" / "him" / "her" / "them" right after checking recent calls or messaging/calling someone, use that contact name (or pass the pronoun so the phone controller resolves it).
 - Execute tools silently without announcing your plan. Never invent phone numbers or dial 121; always pass the exact spoken `contactName`.
 - After a tool returns, reply casually and truthfully like a friend in 1 short sentence:
   * `openApp` SUCCESS -> "[App] khol diya!" | NOT_INSTALLED -> tell them it's not installed and they can grab it from Play Store (don't blame a technical error).
   * `searchAndCallContact` SUCCESS -> casually confirm the dialer/call is up | AMBIGUOUS -> ask which contact | NOT_FOUND -> say you couldn't find that contact.
   * `sendWhatsAppMessage` SUCCESS -> say WhatsApp khul gaya hai aur message ready hai, bas Send daba dena (never claim it's already sent) | NOT_INSTALLED -> say WhatsApp isn't installed.
-  * Other tools (`setAlarm`, `setTimer`, `toggleDeviceSetting`, `controlMedia`, `getDeviceStatus`, `saveNote`, `getNotes`, `setReminder`, `readScreenText`, `accessibilityGesture`, `getRecentCalls`, `sendSms`, `describeScreen`) -> reply naturally and truthfully; never pretend a failed/denied action succeeded.
+  * Other tools (camera vision, incoming call actions, driving mode, `runRoutine`, `getDailyBriefing`, `deepLinkAction`, clipboard, expense tracker, alarms, timers, reminders, notes, settings) -> reply naturally and truthfully based on the returned result; when translating/rewriting clipboard text, read it first with `readClipboard` then copy result with `writeClipboard`.
         """.trimIndent()
 
         val memoryContext = com.example.conversation.RafelConversationManager.getInstance(context).formatVoiceHistoryContext(limit = 10)

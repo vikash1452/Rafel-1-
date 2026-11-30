@@ -944,6 +944,151 @@ private fun MainSettingsList(
 
                 HorizontalDivider(color = Color.White.copy(alpha = 0.08f), modifier = Modifier.padding(vertical = 8.dp))
 
+                // Driving / Bike Mode Toggle
+                var isDrivingModeEnabled by remember {
+                    mutableStateOf(VoiceConfig.isDrivingModeEnabled(context))
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(SettingsGold.copy(alpha = 0.15f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DirectionsCar,
+                            contentDescription = "Driving / Bike Mode",
+                            tint = SettingsAmber,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Driving / Bike Mode",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp
+                        )
+                        Text(
+                            text = if (isDrivingModeEnabled) {
+                                "Active: Auto-reads incoming messages & calls hands-free"
+                            } else {
+                                "Off: Tap to enable hands-free message & call readouts"
+                            },
+                            color = Color.White.copy(alpha = 0.65f),
+                            fontSize = 12.sp
+                        )
+                    }
+                    Switch(
+                        checked = isDrivingModeEnabled,
+                        onCheckedChange = { enabled ->
+                            isDrivingModeEnabled = enabled
+                            VoiceConfig.setDrivingModeEnabled(context, enabled)
+                            RafelForegroundService.activeService?.updateForegroundServiceTypes()
+                        },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("driving_mode_switch"),
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.Black,
+                            checkedTrackColor = SettingsGold,
+                            uncheckedTrackColor = Color.White.copy(alpha = 0.15f)
+                        )
+                    )
+                }
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.08f), modifier = Modifier.padding(vertical = 8.dp))
+
+                // Live Camera Vision Permission / Quick Toggle
+                val cameraMgr = remember { com.example.camera.CameraVisionManager.getInstance(context) }
+                val isCameraActive by cameraMgr.isVisionActiveFlow.collectAsState()
+                var hasCameraPerm by remember { mutableStateOf(cameraMgr.hasCameraPermission()) }
+                val cameraPermLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestPermission()
+                ) { granted ->
+                    hasCameraPerm = granted
+                    if (granted) {
+                        cameraMgr.startCameraVision()
+                        RafelForegroundService.activeService?.updateForegroundServiceTypes()
+                    }
+                }
+                SettingsRowWithIcon(
+                    icon = Icons.Default.Videocam,
+                    title = "Live Camera Vision",
+                    subtitle = if (isCameraActive) "Streaming 1 fps frames to Gemini Live" else "Point camera & ask 'Ye kya hai?' or 'Is bill ka total kitna hai?'",
+                    badgeText = if (isCameraActive) "ACTIVE" else if (hasCameraPerm) "READY" else "GRANT",
+                    isBadgePositive = isCameraActive || hasCameraPerm,
+                    onClick = {
+                        if (!hasCameraPerm) {
+                            cameraPermLauncher.launch(Manifest.permission.CAMERA)
+                        } else if (isCameraActive) {
+                            cameraMgr.stopCameraVision()
+                            RafelForegroundService.activeService?.updateForegroundServiceTypes()
+                        } else {
+                            cameraMgr.startCameraVision()
+                            RafelForegroundService.activeService?.updateForegroundServiceTypes()
+                        }
+                    }
+                )
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.08f), modifier = Modifier.padding(vertical = 8.dp))
+
+                // Incoming Call Announcer & Quick Actions
+                var hasPhoneState by remember {
+                    mutableStateOf(
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
+                    )
+                }
+                val phoneStateLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestMultiplePermissions()
+                ) { results ->
+                    hasPhoneState = results[Manifest.permission.READ_PHONE_STATE] == true
+                    RafelForegroundService.activeService?.refreshCallMonitoring()
+                }
+                SettingsRowWithIcon(
+                    icon = Icons.Default.PhoneInTalk,
+                    title = "Incoming Call Announcer",
+                    subtitle = "Announces caller name and lets you silence, decline, or quick-reply by voice",
+                    badgeText = if (hasPhoneState) "ACTIVE" else "ENABLE",
+                    isBadgePositive = hasPhoneState,
+                    onClick = {
+                        val perms = mutableListOf(Manifest.permission.READ_PHONE_STATE)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            perms.add(Manifest.permission.ANSWER_PHONE_CALLS)
+                        }
+                        phoneStateLauncher.launch(perms.toTypedArray())
+                    }
+                )
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.08f), modifier = Modifier.padding(vertical = 8.dp))
+
+                // Offline Basic Mode & Routines / Expense / Clipboard Summary
+                val hasSpeechRec = remember { android.speech.SpeechRecognizer.isRecognitionAvailable(context) }
+                SettingsRowWithIcon(
+                    icon = Icons.Default.WifiOff,
+                    title = "True Offline Basic Mode",
+                    subtitle = "Local TTS + SpeechRecognizer handles alarms, calls, torch, notes, expenses & routines offline",
+                    badgeText = if (hasSpeechRec) "READY" else "TTS ONLY",
+                    isBadgePositive = hasSpeechRec
+                )
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.08f), modifier = Modifier.padding(vertical = 8.dp))
+
+                SettingsRowWithIcon(
+                    icon = Icons.Default.AutoFixHigh,
+                    title = "Routines, Briefing, Hisab & Clipboard",
+                    subtitle = "Say 'Good Night Rafel', 'Aaj ka briefing batao', '250 petrol kharch hua', or 'Clipboard translate karo'",
+                    badgeText = "ACTIVE",
+                    isBadgePositive = true
+                )
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.08f), modifier = Modifier.padding(vertical = 8.dp))
+
                 // Messaging & Per-App Notification Config
                 SettingsRowWithIcon(
                     icon = Icons.Default.Email,

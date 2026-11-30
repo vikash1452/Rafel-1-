@@ -3,11 +3,14 @@ package com.example.tools
 import android.content.Context
 import com.example.BuildConfig
 import com.example.accessibility.RafelAccessibilityService
+import com.example.camera.CameraVisionManager
+import com.example.phone.IncomingCallManager
 import com.example.phone.PhoneControlManager
 import com.example.screen.ScreenCaptureManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
@@ -19,6 +22,8 @@ class ToolExecutionEngine(private val context: Context) {
     val appLauncher = AppLauncherTool(context)
     val messagingHub = com.example.messaging.MessagingHub(context)
     val reminderScheduler = ReminderScheduler(context)
+    val expenseTracker = ExpenseTracker(context)
+    val routineEngine = RoutineEngine(context, phoneControl)
 
     suspend fun execute(
         name: String,
@@ -256,6 +261,74 @@ class ToolExecutionEngine(private val context: Context) {
                     val filter = args["filter"]?.jsonPrimitive?.content ?: "all"
                     val limit = args["limit"]?.jsonPrimitive?.intOrNull ?: 5
                     phoneControl.getRecentCalls(filter, limit)
+                }
+                "startCameraVision" -> {
+                    CameraVisionManager.getInstance(context).startCameraVision()
+                }
+                "stopCameraVision" -> {
+                    CameraVisionManager.getInstance(context).stopCameraVision()
+                }
+                "captureCameraSnapshot" -> {
+                    CameraVisionManager.getInstance(context).captureSnapshot()
+                }
+                "announceIncomingCall" -> {
+                    IncomingCallManager.getInstance(context).announceIncomingCall()
+                }
+                "handleIncomingCallAction" -> {
+                    val action = args["action"]?.jsonPrimitive?.content ?: "silence"
+                    val replyMessage = args["replyMessage"]?.jsonPrimitive?.content
+                    val channel = args["channel"]?.jsonPrimitive?.content
+                    IncomingCallManager.getInstance(context).handleIncomingCallAction(
+                        action = action,
+                        replyMessage = replyMessage,
+                        channel = channel,
+                        phoneControlManager = phoneControl
+                    )
+                }
+                "setDrivingMode" -> {
+                    val enabled = args["enabled"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() ?: true
+                    phoneControl.setDrivingMode(enabled)
+                }
+                "runRoutine" -> {
+                    val routineName = args["routineName"]?.jsonPrimitive?.content
+                        ?: return@withContext "Error: Missing routineName"
+                    val destination = args["destination"]?.jsonPrimitive?.content
+                    routineEngine.runRoutine(routineName, destination)
+                }
+                "getDailyBriefing" -> {
+                    phoneControl.getDailyBriefing()
+                }
+                "deepLinkAction" -> {
+                    val app = args["app"]?.jsonPrimitive?.content ?: return@withContext "Error: Missing app"
+                    val action = args["action"]?.jsonPrimitive?.content ?: "search"
+                    val query = args["query"]?.jsonPrimitive?.content ?: return@withContext "Error: Missing query"
+                    appLauncher.deepLinkAction(app, action, query)
+                }
+                "readClipboard" -> {
+                    phoneControl.readClipboard()
+                }
+                "writeClipboard" -> {
+                    val text = args["text"]?.jsonPrimitive?.content ?: return@withContext "Error: Missing text"
+                    phoneControl.writeClipboard(text)
+                }
+                "logExpense" -> {
+                    val rawText = args["rawText"]?.jsonPrimitive?.content
+                    val amount = args["amount"]?.jsonPrimitive?.doubleOrNull
+                    val category = args["category"]?.jsonPrimitive?.content
+                    val note = args["note"]?.jsonPrimitive?.content ?: ""
+                    if (amount != null && amount > 0.0 && !category.isNullOrBlank()) {
+                        expenseTracker.logExpense(amount, category, note)
+                    } else if (!rawText.isNullOrBlank()) {
+                        expenseTracker.logCompoundExpenses(rawText)
+                    } else if (!turnContext?.transcript.isNullOrBlank()) {
+                        expenseTracker.logCompoundExpenses(turnContext!!.transcript!!)
+                    } else {
+                        "Error: Missing expense amount and category."
+                    }
+                }
+                "getExpenseSummary" -> {
+                    val period = args["period"]?.jsonPrimitive?.content ?: "month"
+                    expenseTracker.getExpenseSummary(period)
                 }
                 else -> "Error: Tool $name not found."
             }

@@ -714,6 +714,70 @@ class GeminiTextClient(
         lastFailure
     }
 
+    /**
+     * Multimodal REST inference with a base64 JPEG camera snapshot + user question.
+     * Used when the user asks a visual question in Chat Mode (e.g., "Ye kya hai?", "Is bill ka total kitna hai?").
+     */
+    suspend fun generateMultimodalResponse(
+        apiKey: String,
+        prompt: String,
+        base64Jpeg: String,
+        relevantMemorySummary: String = ""
+    ): Result<String> = withContext(Dispatchers.IO) {
+        currentCoroutineContext().ensureActive()
+
+        if (aiModelManager != null && (!aiModelManager.cloudInferenceEnabled.value || !aiModelManager.healthMonitor.isOnline.value)) {
+            return@withContext Result.failure(IllegalStateException("OFFLINE: Cloud vision inference unavailable offline."))
+        }
+        val proxyOperational = GeminiSecureGateway.isBackendProxyOperational()
+        if (apiKey.isBlank() && !proxyOperational) {
+            return@withContext Result.failure(IllegalStateException("Gemini API key is missing."))
+        }
+
+        val systemPrompt = RafelPersona.buildFastDynamicSystemInstruction(
+            latestUserMessage = prompt,
+            recentHistory = emptyList(),
+            relevantMemorySummary = relevantMemorySummary
+        ) + "\nAnalyze the attached camera photo accurately and answer concisely in the user's language (English, Hinglish, or Hindi)."
+
+        val contentsArray = buildJsonArray {
+            add(buildJsonObject {
+                put("role", "user")
+                putJsonArray("parts") {
+                    add(buildJsonObject { put("text", prompt) })
+                    add(buildJsonObject {
+                        putJsonObject("inline_data") {
+                            put("mime_type", "image/jpeg")
+                            put("data", base64Jpeg)
+                        }
+                    })
+                }
+            })
+        }
+
+        val candidates = listOf(
+            AIModelRegistry.MODEL_GEMINI_2_5_FLASH_REST,
+            AIModelRegistry.MODEL_GEMINI_2_0_FLASH_REST
+        )
+        var lastResult: Result<String> = Result.failure(IllegalStateException("No multimodal model available"))
+        for (model in candidates) {
+            val payload = buildGenerationPayload(
+                candidateModel = model,
+                systemPrompt = systemPrompt,
+                contentsArray = contentsArray,
+                temperature = 0.4,
+                maxOutputTokens = 320,
+                enableSearchGrounding = false
+            )
+            val res = executeGenerate(model, apiKey, payload)
+            if (res.isSuccess) return@withContext res
+            lastResult = res
+            val restEx = res.exceptionOrNull() as? GeminiRestException
+            if (restEx?.isFatalAuthError == true) break
+        }
+        lastResult
+    }
+
     private fun executeGenerate(
         modelName: String,
         apiKey: String,

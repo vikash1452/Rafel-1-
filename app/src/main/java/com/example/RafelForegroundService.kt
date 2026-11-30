@@ -1,5 +1,6 @@
 package com.example
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,23 +8,31 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.ai.AiBackend
 import com.example.ai.AiBackendManager
+import com.example.camera.CameraVisionManager
 import com.example.floating.FloatingOverlayManager
 import com.example.live.LiveSessionManager
 import com.example.memory.ConversationTurnEntity
 import com.example.memory.RafelMemoryDatabase
+import com.example.notification.RafelNotificationListenerService
+import com.example.phone.IncomingCallManager
+import com.example.phone.IncomingCallState
+import com.example.phone.PhoneControlManager
 import com.example.tools.AssistantIntent
 import com.example.tools.AssistantIntentRouter
 import com.example.tools.ToolExecutionEngine
 import com.example.tools.ToolSafetyGate
 import com.example.voice.AudioPlaybackManager
 import com.example.voice.MicrophoneManager
+import com.example.voice.OfflineSpeechManager
 import com.example.voice.ProactiveConversationManager
 import com.example.voice.RafelLogger
 import com.example.voice.RafelVoiceState
@@ -64,6 +73,8 @@ class RafelForegroundService : Service() {
     lateinit var proactiveManager: ProactiveConversationManager
         private set
     private var wakeWordDetector: WakeWordDetector? = null
+    lateinit var offlineSpeechManager: OfflineSpeechManager
+        private set
 
     lateinit var aiBackendManager: AiBackendManager
         private set
@@ -252,8 +263,49 @@ class RafelForegroundService : Service() {
         screenManager.onFrameCaptured = { frameBase64 ->
             liveSessionManager.sendImageFrame(frameBase64)
         }
-        screenManager.onSharingStateChanged = { isSharing ->
+        screenManager.onSharingStateChanged = { _ ->
             updateForegroundServiceTypes()
+        }
+
+        // Offline Speech Manager (Local TTS announcements + offline SpeechRecognizer commands)
+        offlineSpeechManager = OfflineSpeechManager(this).apply {
+            ensureInitialized()
+        }
+
+        // Live Camera Vision Integration (Streams ~1 fps camera JPEG frames into Gemini Live)
+        val cameraVisionManager = CameraVisionManager.getInstance(this)
+        cameraVisionManager.onFrameCaptured = { frameBase64 ->
+            liveSessionManager.sendImageFrame(frameBase64)
+        }
+        cameraVisionManager.onVisionStateChanged = { _ ->
+            updateForegroundServiceTypes()
+        }
+
+        // Incoming Call Announcer Integration
+        val incomingCallManager = IncomingCallManager.getInstance(this)
+        incomingCallManager.onIncomingCallDetected = { callState ->
+            handleIncomingCallAnnouncement(callState)
+        }
+        incomingCallManager.startMonitoring()
+
+        // Driving / Bike Mode Auto-Readout for incoming WhatsApp / SMS / Messaging notifications
+        RafelNotificationListenerService.onNewMessagePosted = { incomingMsg ->
+            if (VoiceConfig.isDrivingModeEnabled(this) && !RafelNotificationListenerService.isReadingPaused) {
+                PhoneControlManager.updateLastActiveContact(incomingMsg.senderName)
+                val safePreview = incomingMsg.previewText.take(120)
+                val spokenText = "${incomingMsg.platform.displayName} par ${incomingMsg.senderName} ka message aaya hai: $safePreview"
+                if (liveSessionManager.isConnected() &&
+                    !playbackManager.isSpeaking() &&
+                    _currentState.value != RafelVoiceState.USER_SPEAKING
+                ) {
+                    playbackManager.prepareForPlayback()
+                    liveSessionManager.sendProactiveTurn(
+                        "Driving Mode incoming message alert: ${incomingMsg.platform.displayName} message from ${incomingMsg.senderName}: '$safePreview'. Read it aloud concisely in Hindi/Hinglish and ask if the user wants to reply."
+                    )
+                } else if (!playbackManager.isSpeaking()) {
+                    offlineSpeechManager.speak(spokenText)
+                }
+            }
         }
 
         // 3. VAD Engine (Detects user speech onset, utterance end, and barge-in)
@@ -473,10 +525,10 @@ class RafelForegroundService : Service() {
     }
 
     fun updateForegroundServiceTypes(): Boolean {
-        val hasRecordAudio = androidx.core.content.ContextCompat.checkSelfPermission(
+        val hasRecordAudio = ContextCompat.checkSelfPermission(
             this,
-            android.Manifest.permission.RECORD_AUDIO
-        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !hasRecordAudio) {
             RafelLogger.logError("Cannot start microphone foreground service on API 34+ without RECORD_AUDIO permission.")
             updateVoiceState(RafelVoiceState.ERROR)
@@ -485,10 +537,27 @@ class RafelForegroundService : Service() {
         }
 
         val isScreenSharing = com.example.screen.ScreenCaptureManager.getInstance(this).isSharingFlow.value
-        val label = if (isScreenSharing) "Live Screen Sharing & Voice Active" else _currentState.value.displayText
+        val isCameraVision = CameraVisionManager.getInstance(this).isVisionActiveFlow.value
+        val hasCamera = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        val isDriving = VoiceConfig.isDrivingModeEnabled(this)
+
+        val label = when {
+            isCameraVision && isScreenSharing -> "Camera Vision, Screen & Voice Active"
+            isCameraVision -> "Live Camera Vision & Voice Active"
+            isScreenSharing -> "Live Screen Sharing & Voice Active"
+            isDriving -> "Driving Mode • ${_currentState.value.displayText}"
+            else -> _currentState.value.displayText
+        }
         val notification = createNotification(label)
         val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && isCameraVision && hasCamera) {
+                type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            }
+            type
         } else {
             0
         }
@@ -721,10 +790,69 @@ class RafelForegroundService : Service() {
         }
     }
 
+    private fun handleIncomingCallAnnouncement(callState: IncomingCallState) {
+        val isDriving = VoiceConfig.isDrivingModeEnabled(this)
+        if (_isMicMuted.value && !isDriving) return
+
+        val announcement = "${callState.displayCaller} ka call aa raha hai."
+        RafelLogger.logDiagnostic("IncomingCallAnnouncement: $announcement")
+        if (::liveSessionManager.isInitialized &&
+            liveSessionManager.isConnected() &&
+            !playbackManager.isSpeaking() &&
+            _currentState.value != RafelVoiceState.USER_SPEAKING
+        ) {
+            playbackManager.prepareForPlayback()
+            liveSessionManager.sendProactiveTurn(
+                "Incoming phone call alert: '${callState.displayCaller}' is calling right now. Announce in Hindi/Hinglish: '$announcement' and ask if the user wants to silence, decline, or send a quick reply."
+            )
+        } else if (::offlineSpeechManager.isInitialized && !playbackManager.isSpeaking()) {
+            offlineSpeechManager.speak(announcement)
+        }
+    }
+
+    fun refreshCallMonitoring() {
+        IncomingCallManager.getInstance(this).startMonitoring()
+    }
+
+    fun speakOffline(text: String) {
+        if (::offlineSpeechManager.isInitialized) {
+            offlineSpeechManager.speak(text)
+        }
+    }
+
+    fun triggerOfflineVoiceCommand() {
+        if (!::offlineSpeechManager.isInitialized) return
+        updateVoiceState(RafelVoiceState.LISTENING)
+        offlineSpeechManager.listenOnceOffline(
+            onResult = { spokenText ->
+                serviceScope.launch {
+                    updateVoiceState(RafelVoiceState.WAITING_FOR_AI)
+                    val reply = com.example.conversation.RafelConversationManager
+                        .getInstance(this@RafelForegroundService)
+                        .executeOfflineVoiceUtterance(spokenText, toolEngine)
+                    updateVoiceState(RafelVoiceState.AI_SPEAKING)
+                    offlineSpeechManager.speak(reply) {
+                        updateVoiceState(if (_isMicMuted.value) RafelVoiceState.MIC_OFF else RafelVoiceState.LISTENING)
+                    }
+                }
+            },
+            onError = { err ->
+                RafelLogger.logDiagnostic("Offline STT error: $err")
+                updateVoiceState(if (_isMicMuted.value) RafelVoiceState.MIC_OFF else RafelVoiceState.LISTENING)
+            }
+        )
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         if (::proactiveManager.isInitialized) {
             proactiveManager.onVoiceSessionEnded()
+        }
+        RafelNotificationListenerService.onNewMessagePosted = null
+        CameraVisionManager.getInstance(this).stopCameraVision()
+        IncomingCallManager.getInstance(this).stopMonitoring()
+        if (::offlineSpeechManager.isInitialized) {
+            offlineSpeechManager.shutdown()
         }
         activeService = null
         _isServiceRunning.value = false

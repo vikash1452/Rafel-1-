@@ -287,4 +287,153 @@ class AppLauncherTool(private val context: Context) {
             )
         }
     }
+
+    /**
+     * Deep-link actions into Amazon, Flipkart, Spotify, Google Maps, or web/Play Store fallback.
+     */
+    fun deepLinkAction(app: String, action: String = "search", query: String): String {
+        val normApp = normalizeName(app)
+        val cleanQuery = query.trim()
+        if (cleanQuery.isBlank()) {
+            return "ERROR: Missing query for deep-link action in '$app'."
+        }
+        val encoded = android.net.Uri.encode(cleanQuery)
+        val pm = context.packageManager
+
+        return when {
+            normApp.contains("amazon") || normApp.contains("अमेज़न") || normApp.contains("अमेजन") -> {
+                val url = "https://www.amazon.in/s?k=$encoded"
+                val pkg = listOf("in.amazon.mShop.android.shopping", "com.amazon.mShop.android.shopping")
+                    .firstOrNull { pm.getLaunchIntentForPackage(it) != null }
+                launchDeepLinkUri(
+                    uriString = url,
+                    preferredPackage = pkg,
+                    fallbackPlayStorePkg = "in.amazon.mShop.android.shopping",
+                    displayLabel = "Amazon search for '$cleanQuery'"
+                )
+            }
+
+            normApp.contains("flipkart") || normApp.contains("फ्लिपकार्ट") -> {
+                val url = "https://www.flipkart.com/search?q=$encoded"
+                val pkg = if (pm.getLaunchIntentForPackage("com.flipkart.android") != null) "com.flipkart.android" else null
+                launchDeepLinkUri(
+                    uriString = url,
+                    preferredPackage = pkg,
+                    fallbackPlayStorePkg = "com.flipkart.android",
+                    displayLabel = "Flipkart search for '$cleanQuery'"
+                )
+            }
+
+            normApp.contains("spotify") || normApp.contains("स्पॉटिफाई") -> {
+                val spotifyPkg = "com.spotify.music"
+                val hasSpotify = pm.getLaunchIntentForPackage(spotifyPkg) != null
+                if (hasSpotify) {
+                    val searchAction = if (action.equals("play", ignoreCase = true)) {
+                        MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH
+                    } else {
+                        Intent.ACTION_VIEW
+                    }
+                    val intent = if (searchAction == MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH) {
+                        Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                            setPackage(spotifyPkg)
+                            putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+                            putExtra(android.app.SearchManager.QUERY, cleanQuery)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    } else {
+                        Intent(Intent.ACTION_VIEW, android.net.Uri.parse("spotify:search:$encoded")).apply {
+                            setPackage(spotifyPkg)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    }
+                    try {
+                        context.startActivity(intent)
+                        return "SUCCESS: Opened Spotify for '$cleanQuery'."
+                    } catch (_: Exception) {
+                        // Fall through to Spotify search URI / web fallback
+                    }
+                }
+                launchDeepLinkUri(
+                    uriString = "https://open.spotify.com/search/$encoded",
+                    preferredPackage = if (hasSpotify) spotifyPkg else null,
+                    fallbackPlayStorePkg = spotifyPkg,
+                    displayLabel = "Spotify search for '$cleanQuery'"
+                )
+            }
+
+            normApp.contains("map") || normApp.contains("maps") || normApp.contains("मैप") -> {
+                val geoIntent = Intent(
+                    Intent.ACTION_VIEW,
+                    android.net.Uri.parse("geo:0,0?q=$encoded")
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (pm.getLaunchIntentForPackage("com.google.android.apps.maps") != null) {
+                        setPackage("com.google.android.apps.maps")
+                    }
+                }
+                try {
+                    context.startActivity(geoIntent)
+                    "SUCCESS: Opened Google Maps search for '$cleanQuery'."
+                } catch (_: Exception) {
+                    launchDeepLinkUri(
+                        uriString = "https://www.google.com/maps/search/?api=1&query=$encoded",
+                        preferredPackage = null,
+                        fallbackPlayStorePkg = "com.google.android.apps.maps",
+                        displayLabel = "Maps search for '$cleanQuery'"
+                    )
+                }
+            }
+
+            else -> {
+                val url = "https://www.google.com/search?q=$encoded+${android.net.Uri.encode(normApp)}"
+                launchDeepLinkUri(
+                    uriString = url,
+                    preferredPackage = null,
+                    fallbackPlayStorePkg = null,
+                    displayLabel = "$app search for '$cleanQuery'"
+                )
+            }
+        }
+    }
+
+    private fun launchDeepLinkUri(
+        uriString: String,
+        preferredPackage: String?,
+        fallbackPlayStorePkg: String?,
+        displayLabel: String
+    ): String {
+        val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(uriString)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (!preferredPackage.isNullOrBlank()) {
+                setPackage(preferredPackage)
+            }
+        }
+        return try {
+            context.startActivity(intent)
+            "SUCCESS: Opened $displayLabel."
+        } catch (_: Exception) {
+            if (!preferredPackage.isNullOrBlank()) {
+                try {
+                    val browserIntent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(uriString)).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(browserIntent)
+                    return "SUCCESS: Opened $displayLabel in browser."
+                } catch (_: Exception) {}
+            }
+            if (!fallbackPlayStorePkg.isNullOrBlank()) {
+                try {
+                    val marketIntent = Intent(
+                        Intent.ACTION_VIEW,
+                        android.net.Uri.parse("market://details?id=$fallbackPlayStorePkg")
+                    ).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(marketIntent)
+                    return "NOT_INSTALLED: Opened Play Store for $fallbackPlayStorePkg."
+                } catch (_: Exception) {}
+            }
+            "FAILED: Could not open $displayLabel."
+        }
+    }
 }

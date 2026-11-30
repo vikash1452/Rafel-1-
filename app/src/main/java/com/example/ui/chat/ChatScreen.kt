@@ -98,6 +98,22 @@ fun UnifiedChatScreen(
         }
     }
 
+    val cameraSnapshotLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            val prompt = inputText.trim().ifBlank { "Ye kya hai?" }
+            inputText = ""
+            focusManager.clearFocus()
+            val freshApiKey = com.example.ai.security.SecureApiKeyStore.getApiKey(context)
+            val toolEngine = RafelForegroundService.activeToolEngine
+                ?: com.example.tools.ToolExecutionEngine(context)
+            conversationManager.processUserTextMessage(prompt, freshApiKey, toolEngine)
+        } else {
+            Toast.makeText(context, "Camera permission is required for Camera Vision.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     fun toggleOrStartVoiceService() {
         val service = RafelForegroundService.activeService
         if (service != null) {
@@ -371,6 +387,20 @@ fun UnifiedChatScreen(
                 onInputTextChanged = { inputText = it },
                 onSendClicked = { sendMessage() },
                 onMicClicked = { toggleOrStartVoiceService() },
+                onCameraSnapshotClicked = {
+                    val hasCam = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                    if (hasCam) {
+                        val prompt = inputText.trim().ifBlank { "Ye kya hai?" }
+                        inputText = ""
+                        focusManager.clearFocus()
+                        val freshApiKey = com.example.ai.security.SecureApiKeyStore.getApiKey(context)
+                        val toolEngine = RafelForegroundService.activeToolEngine
+                            ?: com.example.tools.ToolExecutionEngine(context)
+                        conversationManager.processUserTextMessage(prompt, freshApiKey, toolEngine)
+                    } else {
+                        cameraSnapshotLauncher.launch(Manifest.permission.CAMERA)
+                    }
+                },
                 isThinking = isThinking,
                 isMicActive = serviceActive && !isMicMuted
             )
@@ -657,10 +687,11 @@ private fun EmptyConversationPlaceholder(
         Spacer(modifier = Modifier.height(10.dp))
 
         val suggestions = listOf(
+            "Aaj ka daily briefing batao",
+            "Aaj 250 rupaye petrol aur 80 chai kharch hua",
+            "Good Night Rafel",
+            "Clipboard me kya copy hai?",
             "Rafel kya kar rahi ho?",
-            "Kal college jana hai.",
-            "Tu itni chup kyun hai?",
-            "Ek funny joke sunao",
             "Open WhatsApp"
         )
 
@@ -693,6 +724,7 @@ private fun ChatInputBar(
     onInputTextChanged: (String) -> Unit,
     onSendClicked: () -> Unit,
     onMicClicked: () -> Unit,
+    onCameraSnapshotClicked: () -> Unit,
     isThinking: Boolean,
     isMicActive: Boolean
 ) {
@@ -712,7 +744,7 @@ private fun ChatInputBar(
                 onClick = onMicClicked,
                 modifier = Modifier
                     .testTag("chat_mic_button")
-                    .size(44.dp)
+                    .size(48.dp)
                     .background(
                         if (isMicActive) {
                             Brush.radialGradient(listOf(ColorNeonOrange, Color(0xFFD84315)))
@@ -735,7 +767,30 @@ private fun ChatInputBar(
                 )
             }
 
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+
+            // Camera Snapshot Button
+            IconButton(
+                onClick = onCameraSnapshotClicked,
+                enabled = !isThinking,
+                modifier = Modifier
+                    .testTag("chat_camera_snapshot_button")
+                    .size(48.dp)
+                    .background(
+                        Brush.linearGradient(listOf(Color(0xFF1E172B), Color(0xFF140F1D))),
+                        CircleShape
+                    )
+                    .border(1.dp, ColorNeonCyan.copy(alpha = 0.35f), CircleShape)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.CameraAlt,
+                    contentDescription = "Ask with Camera Snapshot",
+                    tint = ColorNeonCyan,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.width(6.dp))
 
             // Text Input Box
             OutlinedTextField(

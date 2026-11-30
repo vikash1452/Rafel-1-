@@ -596,20 +596,147 @@ class RafelConversationManager private constructor(private val appContext: Conte
             turnContext = turnContext
         )
 
-        return if (safetyDecision.allowed) {
-            val execResult = toolEngine.execute(toolName, toolArgs, turnContext)
-            val friendlyResponse = formatToolConfirmation(intentResult.intent, intentResult.target, execResult)
-            addRafelTextMessage(friendlyResponse)
-            true
-        } else {
+        if (!safetyDecision.allowed) {
             val reason = if (safetyDecision.reason.isNotBlank()) {
                 safetyDecision.reason
             } else {
                 "Iski security permission required hai."
             }
             addRafelTextMessage(reason)
-            true
+            return true
         }
+
+        // Special Chat Mode Multimodal Camera Snapshot Q&A
+        if (intentResult.intent == AssistantIntent.CAMERA_SNAPSHOT) {
+            val cameraMgr = com.example.camera.CameraVisionManager.getInstance(appContext)
+            if (!cameraMgr.hasCameraPermission()) {
+                addRafelTextMessage("Camera Vision use karne ke liye Camera permission allow karo.")
+                return true
+            }
+            val existingFrame = cameraMgr.latestFrameBase64Flow.value
+            val frameBase64 = if (!existingFrame.isNullOrBlank() &&
+                cameraMgr.isVisionActiveFlow.value &&
+                System.currentTimeMillis() - cameraMgr.lastFrameTimestampFlow.value <= 4000L
+            ) {
+                existingFrame
+            } else {
+                kotlinx.coroutines.suspendCancellableCoroutine<String?> { cont ->
+                    val status = cameraMgr.captureSnapshot { captured ->
+                        if (cont.isActive) cont.resumeWith(Result.success(captured))
+                    }
+                    if (status.startsWith("PERMISSION_REQUIRED") && cont.isActive) {
+                        cont.resumeWith(Result.success(null))
+                    } else {
+                        scope.launch {
+                            kotlinx.coroutines.delay(3500L)
+                            if (cont.isActive) {
+                                cont.resumeWith(Result.success(cameraMgr.latestFrameBase64Flow.value))
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (frameBase64.isNullOrBlank()) {
+                addRafelTextMessage("Camera frame capture nahi ho paya. Kripya Camera Vision on karke dobara poochho.")
+                return true
+            }
+
+            val liveMgr = com.example.RafelForegroundService.activeService?.liveSessionManager
+            if (liveMgr != null && liveMgr.isConnected()) {
+                liveMgr.sendImageFrame(frameBase64)
+            }
+            val effectiveKey = aiModelManager.resolveEffectiveApiKey()
+            val visionRes = resolveTextClient().generateMultimodalResponse(
+                apiKey = effectiveKey,
+                prompt = transcript,
+                base64Jpeg = frameBase64,
+                relevantMemorySummary = memoryManager.formatRelevantMemoryPrompt(transcript, "")
+            )
+            val reply = visionRes.getOrNull()?.takeIf { it.isNotBlank() }
+                ?: "Camera snapshot capture ho gaya hai, lekin live visual analysis ke liye internet aur Gemini API key chahiye."
+            addRafelTextMessage(reply)
+            return true
+        }
+
+        val execResult = toolEngine.execute(toolName, toolArgs, turnContext)
+
+        // Clipboard Smart Transform (Translate / Formal Email) when requested in Chat Mode
+        if (intentResult.intent == AssistantIntent.READ_CLIPBOARD &&
+            execResult.startsWith("CLIPBOARD_TEXT:") &&
+            !intentResult.secondaryData.isNullOrBlank()
+        ) {
+            val clipText = execResult.removePrefix("CLIPBOARD_TEXT:").trim()
+            val effectiveKey = aiModelManager.resolveEffectiveApiKey()
+            val instruction = when (intentResult.secondaryData) {
+                "translate_en" -> "Translate the following clipboard text cleanly into natural English:\n\n$clipText"
+                "translate_hi" -> "Translate the following clipboard text cleanly into natural Hindi/Hinglish:\n\n$clipText"
+                "formal_email" -> "Convert the following clipboard text into a polite, well-structured formal email draft:\n\n$clipText"
+                else -> null
+            }
+            if (instruction != null && effectiveKey.isNotBlank() && aiModelManager.healthMonitor.isOnline.value) {
+                val res = resolveTextClient().generateResponse(
+                    apiKey = effectiveKey,
+                    recentHistory = emptyList(),
+                    newPrompt = instruction
+                )
+                val transformed = res.getOrNull()?.trim()
+                if (!transformed.isNullOrBlank()) {
+                    addRafelTextMessage(transformed)
+                    return true
+                }
+            }
+        }
+
+        val friendlyResponse = formatToolConfirmation(intentResult.intent, intentResult.target, execResult)
+        addRafelTextMessage(friendlyResponse)
+        return true
+    }
+
+    /**
+     * Executes a single offline voice utterance (from OfflineSpeechManager) through the
+     * unified intent + tool + local conversation pipeline and returns the spoken confirmation.
+     */
+    suspend fun executeOfflineVoiceUtterance(
+        transcript: String,
+        toolEngine: ToolExecutionEngine
+    ): String {
+        val clean = transcript.trim()
+        if (clean.isBlank()) return "Kuch sunai nahi diya."
+        addUserVoiceMessage(clean)
+
+        val intentResult = AssistantIntentRouter.classifyIntent(clean)
+        if (isActionIntent(intentResult.intent)) {
+            val mapped = mapIntentToTool(intentResult)
+            if (mapped != null) {
+                val (toolName, toolArgs) = mapped
+                val turnContext = UserTurnContext(
+                    userTurnId = "offline_${System.currentTimeMillis()}",
+                    transcript = clean,
+                    toolCallId = "call_offline_${System.currentTimeMillis()}"
+                )
+                val safetyDecision = ToolSafetyGate.evaluate(toolName, toolArgs, turnContext)
+                val response = if (safetyDecision.allowed) {
+                    val execResult = toolEngine.execute(toolName, toolArgs, turnContext)
+                    formatToolConfirmation(intentResult.intent, intentResult.target, execResult)
+                } else {
+                    safetyDecision.reason.ifBlank { "Iski permission required hai." }
+                }
+                addRafelVoiceMessage(response)
+                return response
+            }
+        }
+
+        val history = _messages.value.dropLast(1)
+        val recentAssistant = history.filter { !it.isUser }.takeLast(4).map { it.text }
+        val fallbackReply = NaturalConversationEngine.synthesizeContextualReply(
+            userMessage = clean,
+            recentHistory = history,
+            recentAssistantTexts = recentAssistant,
+            relevantMemories = memoryManager.getRelevantMemories(clean)
+        )
+        addRafelVoiceMessage(fallbackReply)
+        return fallbackReply
     }
 
     private fun isActionIntent(intent: AssistantIntent): Boolean {
@@ -639,7 +766,20 @@ class RafelConversationManager private constructor(private val appContext: Conte
             AssistantIntent.DESCRIBE_SCREEN,
             AssistantIntent.STOP_SCREEN_SHARE,
             AssistantIntent.CONFIRM_ACTION,
-            AssistantIntent.CANCEL_ACTION -> true
+            AssistantIntent.CANCEL_ACTION,
+            AssistantIntent.START_CAMERA_VISION,
+            AssistantIntent.STOP_CAMERA_VISION,
+            AssistantIntent.CAMERA_SNAPSHOT,
+            AssistantIntent.ANNOUNCE_INCOMING_CALL,
+            AssistantIntent.INCOMING_CALL_ACTION,
+            AssistantIntent.SET_DRIVING_MODE,
+            AssistantIntent.RUN_ROUTINE,
+            AssistantIntent.DAILY_BRIEFING,
+            AssistantIntent.DEEP_LINK_ACTION,
+            AssistantIntent.READ_CLIPBOARD,
+            AssistantIntent.WRITE_CLIPBOARD,
+            AssistantIntent.LOG_EXPENSE,
+            AssistantIntent.EXPENSE_SUMMARY -> true
             else -> false
         }
     }
@@ -839,6 +979,73 @@ class RafelConversationManager private constructor(private val appContext: Conte
             AssistantIntent.CANCEL_ACTION -> {
                 Pair("cancelPendingAction", buildJsonObject {})
             }
+            AssistantIntent.START_CAMERA_VISION -> {
+                Pair("startCameraVision", buildJsonObject {})
+            }
+            AssistantIntent.STOP_CAMERA_VISION -> {
+                Pair("stopCameraVision", buildJsonObject {})
+            }
+            AssistantIntent.CAMERA_SNAPSHOT -> {
+                Pair("captureCameraSnapshot", buildJsonObject {})
+            }
+            AssistantIntent.ANNOUNCE_INCOMING_CALL -> {
+                Pair("announceIncomingCall", buildJsonObject {})
+            }
+            AssistantIntent.INCOMING_CALL_ACTION -> {
+                val action = intentResult.target ?: "silence"
+                val sec = intentResult.secondaryData.orEmpty()
+                val parts = sec.split(":::", limit = 2)
+                val channel = parts.getOrNull(0)?.takeIf { it.isNotBlank() }
+                val replyMsg = parts.getOrNull(1)?.takeIf { it.isNotBlank() }
+                Pair("handleIncomingCallAction", buildJsonObject {
+                    put("action", action)
+                    if (replyMsg != null) put("replyMessage", replyMsg)
+                    if (channel != null) put("channel", channel)
+                })
+            }
+            AssistantIntent.SET_DRIVING_MODE -> {
+                val enabled = !intentResult.target.equals("off", ignoreCase = true)
+                Pair("setDrivingMode", buildJsonObject { put("enabled", enabled) })
+            }
+            AssistantIntent.RUN_ROUTINE -> {
+                val routineName = intentResult.target ?: "good_night"
+                Pair("runRoutine", buildJsonObject {
+                    put("routineName", routineName)
+                    if (!intentResult.secondaryData.isNullOrBlank()) {
+                        put("destination", intentResult.secondaryData)
+                    }
+                })
+            }
+            AssistantIntent.DAILY_BRIEFING -> {
+                Pair("getDailyBriefing", buildJsonObject {})
+            }
+            AssistantIntent.DEEP_LINK_ACTION -> {
+                val app = intentResult.target ?: "google_maps"
+                val sec = intentResult.secondaryData.orEmpty()
+                val parts = sec.split(":::", limit = 2)
+                val action = parts.getOrNull(0)?.ifBlank { "search" } ?: "search"
+                val query = parts.getOrNull(1).orEmpty().ifBlank { app }
+                Pair("deepLinkAction", buildJsonObject {
+                    put("app", app)
+                    put("action", action)
+                    put("query", query)
+                })
+            }
+            AssistantIntent.READ_CLIPBOARD -> {
+                Pair("readClipboard", buildJsonObject {})
+            }
+            AssistantIntent.WRITE_CLIPBOARD -> {
+                val textToCopy = intentResult.target ?: return null
+                Pair("writeClipboard", buildJsonObject { put("text", textToCopy) })
+            }
+            AssistantIntent.LOG_EXPENSE -> {
+                val raw = intentResult.target ?: return null
+                Pair("logExpense", buildJsonObject { put("rawText", raw) })
+            }
+            AssistantIntent.EXPENSE_SUMMARY -> {
+                val period = intentResult.target ?: "month"
+                Pair("getExpenseSummary", buildJsonObject { put("period", period) })
+            }
             else -> null
         }
     }
@@ -868,7 +1075,23 @@ class RafelConversationManager private constructor(private val appContext: Conte
             AssistantIntent.DESCRIBE_SCREEN,
             AssistantIntent.STOP_SCREEN_SHARE,
             AssistantIntent.CONFIRM_ACTION,
-            AssistantIntent.CANCEL_ACTION -> execResult.removePrefix("SUCCESS: ")
+            AssistantIntent.CANCEL_ACTION,
+            AssistantIntent.START_CAMERA_VISION,
+            AssistantIntent.STOP_CAMERA_VISION,
+            AssistantIntent.CAMERA_SNAPSHOT,
+            AssistantIntent.ANNOUNCE_INCOMING_CALL,
+            AssistantIntent.INCOMING_CALL_ACTION,
+            AssistantIntent.SET_DRIVING_MODE,
+            AssistantIntent.RUN_ROUTINE,
+            AssistantIntent.DAILY_BRIEFING,
+            AssistantIntent.DEEP_LINK_ACTION,
+            AssistantIntent.WRITE_CLIPBOARD,
+            AssistantIntent.LOG_EXPENSE,
+            AssistantIntent.EXPENSE_SUMMARY -> execResult.removePrefix("SUCCESS: ")
+            AssistantIntent.READ_CLIPBOARD -> execResult
+                .removePrefix("CLIPBOARD_TEXT: ")
+                .removePrefix("CLIPBOARD_EMPTY: ")
+                .removePrefix("CLIPBOARD_RESTRICTED: ")
             AssistantIntent.SEND_EMAIL -> "Email draft open kar diya."
             AssistantIntent.SEARCH_YOUTUBE -> "YouTube par search kar rahi hoon."
             else -> "Ho gaya!"

@@ -101,6 +101,9 @@ class RafelNotificationListenerService : NotificationListenerService() {
         @Volatile
         var isReadingPaused: Boolean = false
 
+        @Volatile
+        var onNewMessagePosted: ((IncomingMessageNotification) -> Unit)? = null
+
         fun isReadingPaused(context: Context): Boolean {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val paused = prefs.getBoolean(KEY_READING_PAUSED, isReadingPaused)
@@ -153,6 +156,7 @@ class RafelNotificationListenerService : NotificationListenerService() {
                 }
                 _notificationCountFlow.value = recentNotifications.size
             }
+            onNewMessagePosted?.invoke(item)
         }
 
         fun getRecentMessages(

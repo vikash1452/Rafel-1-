@@ -190,8 +190,34 @@ object PermissionHelper {
         )
     }
 
+    fun getPhoneStatePermissionItem(context: Context): PermissionItem {
+        return PermissionItem(
+            id = "phone_state",
+            name = "Incoming Call Announcer",
+            description = "Announce caller name when an incoming call rings.",
+            manifestPermission = Manifest.permission.READ_PHONE_STATE,
+            isGranted = isPermissionGranted(context, Manifest.permission.READ_PHONE_STATE)
+        )
+    }
+
+    fun getAnswerCallsPermissionItem(context: Context): PermissionItem {
+        return PermissionItem(
+            id = "answer_calls",
+            name = "Call Decline Control",
+            description = "Decline ringing calls directly on voice command.",
+            manifestPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Manifest.permission.ANSWER_PHONE_CALLS else null,
+            isGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                isPermissionGranted(context, Manifest.permission.ANSWER_PHONE_CALLS)
+            } else true
+        )
+    }
+
     fun getAllPermissions(context: Context): List<PermissionItem> {
-        return getAll10Permissions(context) + getCallLogPermissionItem(context)
+        return getAll10Permissions(context) + listOf(
+            getCallLogPermissionItem(context),
+            getPhoneStatePermissionItem(context),
+            getAnswerCallsPermissionItem(context)
+        )
     }
 
     fun openAppSettings(context: Context) {

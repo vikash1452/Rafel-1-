@@ -64,4 +64,26 @@ interface MemoryDao {
 
     @Query("UPDATE reminders SET isCompleted = 1 WHERE id = :id")
     suspend fun markReminderCompleted(id: Long)
+
+    // Expenses / Hisab Tracker
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertExpense(expense: ExpenseEntity): Long
+
+    @Query("SELECT * FROM expenses ORDER BY timestamp DESC")
+    suspend fun getAllExpenses(): List<ExpenseEntity>
+
+    @Query("SELECT * FROM expenses ORDER BY timestamp DESC")
+    fun observeAllExpenses(): Flow<List<ExpenseEntity>>
+
+    @Query("SELECT * FROM expenses WHERE timestamp >= :fromMillis ORDER BY timestamp DESC")
+    suspend fun getExpensesSince(fromMillis: Long): List<ExpenseEntity>
+
+    @Query("SELECT COALESCE(SUM(amount), 0.0) FROM expenses WHERE timestamp >= :fromMillis")
+    suspend fun getTotalExpenseSince(fromMillis: Long): Double
+
+    @Query("SELECT COALESCE(SUM(amount), 0.0) FROM expenses")
+    suspend fun getTotalExpenseAll(): Double
+
+    @Query("DELETE FROM expenses WHERE id = :id")
+    suspend fun deleteExpense(id: Long)
 }

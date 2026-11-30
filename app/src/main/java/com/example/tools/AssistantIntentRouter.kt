@@ -35,6 +35,19 @@ enum class AssistantIntent {
     CONFIRM_ACTION,
     CANCEL_ACTION,
     STOP_LISTENING,
+    START_CAMERA_VISION,
+    STOP_CAMERA_VISION,
+    CAMERA_SNAPSHOT,
+    ANNOUNCE_INCOMING_CALL,
+    INCOMING_CALL_ACTION,
+    SET_DRIVING_MODE,
+    RUN_ROUTINE,
+    DAILY_BRIEFING,
+    DEEP_LINK_ACTION,
+    READ_CLIPBOARD,
+    WRITE_CLIPBOARD,
+    LOG_EXPENSE,
+    EXPENSE_SUMMARY,
     UNKNOWN
 }
 
@@ -60,15 +73,15 @@ object AssistantIntentRouter {
     private const val TARGET_CHARS = "a-z0-9\\u0900-\\u097F\\s"
 
     private val GREETING_PHRASES = listOf(
-        "hello", "hi", "hey", "good morning", "good afternoon", "good evening",
+        "hello", "hi", "hey", "good afternoon", "good evening",
         "good night", "how are you", "how r u", "kya haal", "kaisa hai", "kaisi ho",
         "kaise ho", "are you there", "are you listening", "sun rahi ho", "sun rahe ho",
-        "what's up", "whats up", "kya chal raha", "namaste", "namaskar", "shubh prabhat",
+        "what's up", "whats up", "kya chal raha", "namaste", "namaskar",
         "kuch bolo", "bolo", "tell me a joke", "what can you do", "who are you",
         "kya ho raha hai", "suno", "rafel suno",
         // Devanagari greetings
-        "नमस्ते", "नमस्कार", "हेलो", "हाय", "हे", "गुड मॉर्निंग", "गुड इवनिंग", "गुड नाइट",
-        "शुभ प्रभात", "कैसे हो", "कैसी हो", "कैसा है", "क्या हाल", "क्या हाल है",
+        "नमस्ते", "नमस्कार", "हेलो", "हाय", "हे", "गुड इवनिंग", "गुड नाइट",
+        "कैसे हो", "कैसी हो", "कैसा है", "क्या हाल", "क्या हाल है",
         "क्या चल रहा है", "क्या हो रहा है", "सुन रही हो", "सुन रहे हो", "सुनो", "राफेल सुनो",
         "कुछ बोलो", "बोलो", "तुम कौन हो"
     )
@@ -93,8 +106,11 @@ object AssistantIntentRouter {
         "call", "phone", "dial", "whatsapp", "open", "kholo", "search", "bhejo", "likho", "chalao",
         "alarm", "timer", "reminder", "note", "notes", "bluetooth", "wifi", "dnd", "silent",
         "hotspot", "battery", "storage", "scroll", "pause", "resume", "next", "previous",
+        "camera", "briefing", "schedule", "routine", "driving", "clipboard", "kharch", "expense",
+        "amazon", "flipkart", "spotify",
         "कॉल", "फोन", "फ़ोन", "डायल", "व्हाट्सएप", "व्हाट्सऐप", "खोलो", "सर्च", "भेजो", "लिखो", "चलाओ", "लगाओ",
-        "अलार्म", "टाइमर", "रिमाइंडर", "नोट", "नोट्स", "ब्लूटूथ", "वाईफाई", "साइलेंट", "बैटरी", "स्टोरेज", "स्क्रॉल"
+        "अलार्म", "टाइमर", "रिमाइंडर", "नोट", "नोट्स", "ब्लूटूथ", "वाईफाई", "साइलेंट", "बैटरी", "स्टोरेज", "स्क्रॉल",
+        "कैमरा", "ब्रीफिंग", "शेड्यूल", "क्लिपबोर्ड", "खर्च", "हिसाब", "ड्राइविंग"
     )
 
     private val CONVERSATIONAL_PREFIXES = listOf(
@@ -145,6 +161,10 @@ object AssistantIntentRouter {
             )
         }
 
+        // 1B. Named multi-action Routines & Daily Briefing ("Good Night Rafel", "Good morning", "Aaj ka briefing batao")
+        matchDailyBriefing(clean)?.let { return it }
+        matchRoutineAndDrivingMode(clean)?.let { return it }
+
         // 2. Pure Greetings & Casual Queries (checked before stripping "rafel"/wake words)
         if (isPureGreeting(clean)) {
             return SemanticIntentResult(
@@ -171,6 +191,8 @@ object AssistantIntentRouter {
 
         // Strip optional conversational filler ("Hey Rafel ...", "राफेल जरा ...", "... please") for command matching
         val commandClean = stripConversationalFillers(clean)
+        matchDailyBriefing(commandClean)?.let { return it }
+        matchRoutineAndDrivingMode(commandClean)?.let { return it }
 
         // 4. Stop speaking / pause listening command
         if (isStopCommand(clean) || isStopCommand(commandClean)) {
@@ -216,12 +238,16 @@ object AssistantIntentRouter {
             )
         }
 
-        // 5. Screen Sharing & Accessibility Screen Reading/Gestures
+        // 5. Screen Sharing, Camera Vision & Accessibility Screen Reading/Gestures
+        matchCameraVision(commandClean)?.let { return it }
+        matchIncomingCallActions(commandClean, raw)?.let { return it }
         matchScreenShare(commandClean, raw)?.let { return it }
         matchAccessibilityGesture(commandClean)?.let { return it }
 
-        // 5B. Alarm, Timer, Notes & Reminders
+        // 5B. Alarm, Timer, Notes, Reminders & Expense Tracker
         matchAlarmAndTimer(commandClean, raw)?.let { return it }
+        matchExpenseTracker(commandClean, raw)?.let { return it }
+        matchClipboard(commandClean, raw)?.let { return it }
         matchReminderAndNotes(commandClean, raw)?.let { return it }
 
         // 5C. Recent Call Logs (must precede CALL_CONTACT so "missed call kiska tha" isn't treated as calling)
@@ -231,6 +257,9 @@ object AssistantIntentRouter {
         matchToggleDeviceSetting(commandClean)?.let { return it }
         matchMediaControl(commandClean)?.let { return it }
         matchDeviceStatus(commandClean)?.let { return it }
+
+        // 5E. Deep-link actions (Amazon, Flipkart, Spotify, Google Maps category search)
+        matchDeepLinkAction(commandClean)?.let { return it }
 
         // 6. YouTube Search
         matchYouTubeSearch(commandClean, raw)?.let { return it }
@@ -1514,5 +1543,381 @@ object AssistantIntentRouter {
             "hello", "hi", "hey", "namaste", "good", "morning", "afternoon", "evening", "night", "there",
             "नमस्ते", "नमस्कार", "हेलो", "हाय", "हे"
         )
+    }
+
+    private fun matchCameraVision(clean: String): SemanticIntentResult? {
+        val stopPhrases = listOf(
+            "stop camera vision", "camera vision band", "camera vision off", "stop live camera",
+            "live camera band", "कैमरा विज़न बंद", "कैमरा विज़न ऑफ", "लाइव कैमरा बंद"
+        )
+        if (stopPhrases.any { clean.contains(it) }) {
+            return SemanticIntentResult(
+                intent = AssistantIntent.STOP_CAMERA_VISION,
+                explicitAction = true,
+                target = null,
+                secondaryData = null,
+                confidence = 0.98f,
+                reason = "Explicit stop camera vision command"
+            )
+        }
+        val startPhrases = listOf(
+            "start camera vision", "camera vision chalu", "camera vision start", "camera vision on",
+            "live camera vision", "live camera on", "camera se dekho", "कैमरा विज़न चालू",
+            "कैमरा विज़न ऑन", "कैमरा से देखो"
+        )
+        if (startPhrases.any { clean.contains(it) }) {
+            return SemanticIntentResult(
+                intent = AssistantIntent.START_CAMERA_VISION,
+                explicitAction = true,
+                target = "live",
+                secondaryData = null,
+                confidence = 0.98f,
+                reason = "Explicit start camera vision command"
+            )
+        }
+        val snapPhrases = listOf(
+            "camera snapshot", "capture camera snapshot", "take camera photo", "camera photo dekho",
+            "कैमरा स्नैपशॉट", "कैमरा फोटो देखो"
+        )
+        if (snapPhrases.any { clean.contains(it) }) {
+            return SemanticIntentResult(
+                intent = AssistantIntent.CAMERA_SNAPSHOT,
+                explicitAction = true,
+                target = "snapshot",
+                secondaryData = null,
+                confidence = 0.96f,
+                reason = "Explicit camera snapshot command"
+            )
+        }
+        return null
+    }
+
+    private fun matchIncomingCallActions(clean: String, raw: String): SemanticIntentResult? {
+        val whoCallingPhrases = listOf(
+            "who is calling", "kaun call kar raha hai", "kiska call aa raha hai", "kiska phone aa raha hai",
+            "incoming call kiska hai", "कौन कॉल कर रहा है", "किसका कॉल आ रहा है"
+        )
+        if (whoCallingPhrases.any { clean.contains(it) }) {
+            return SemanticIntentResult(
+                intent = AssistantIntent.ANNOUNCE_INCOMING_CALL,
+                explicitAction = true,
+                target = null,
+                secondaryData = null,
+                confidence = 0.97f,
+                reason = "Incoming caller announcement query"
+            )
+        }
+
+        val declinePhrases = listOf(
+            "decline call", "reject call", "cut the call", "call cut karo", "call kaat do",
+            "call decline karo", "call reject karo", "कॉल काट दो", "कॉल कट करो", "कॉल रिजेक्ट करो"
+        )
+        val silencePhrases = listOf(
+            "silence call", "mute call", "mute ringtone", "call silence karo", "call silent karo",
+            "ringtone band karo", "कॉल साइलेंट करो", "कॉल म्यूट करो"
+        )
+        val hasReplyPrefix = clean.contains("boldo ") || clean.contains("bol do ") ||
+            clean.contains("reply ") || clean.contains("बोल दो ")
+
+        val action = when {
+            declinePhrases.any { clean.contains(it) } -> "decline"
+            silencePhrases.any { clean.contains(it) } -> "silence"
+            hasReplyPrefix && (clean.contains("call") || clean.contains("baad me") || clean.contains("later") || clean.contains("कॉल") || clean.contains("बाद में")) -> "reply"
+            else -> null
+        } ?: return null
+
+        val replyMessage = if (hasReplyPrefix) {
+            raw.replace(Regex("(?i)^.*?(?:boldo|bol do|reply|बोल दो)\\s*(?:ki|that|:)?\\s*"), "").trim()
+        } else null
+
+        val channel = if (clean.contains("sms") || clean.contains("text")) "sms" else "whatsapp"
+        return SemanticIntentResult(
+            intent = AssistantIntent.INCOMING_CALL_ACTION,
+            explicitAction = true,
+            target = action,
+            secondaryData = if (!replyMessage.isNullOrBlank()) "$channel:::$replyMessage" else null,
+            confidence = 0.95f,
+            reason = "Incoming call control action ($action)"
+        )
+    }
+
+    private fun matchRoutineAndDrivingMode(clean: String): SemanticIntentResult? {
+        // Explicit Driving / Bike Mode toggles first
+        val isDrivingOrBike = clean.contains("driving mode") || clean.contains("bike mode") ||
+            clean.contains("ड्राइविंग मोड") || clean.contains("बाइक मोड")
+        if (isDrivingOrBike) {
+            val isOff = clean.contains("off") || clean.contains("disable") || clean.contains("band") ||
+                clean.contains("बंद") || clean.contains("ऑफ")
+            val isOn = clean.contains("on") || clean.contains("enable") || clean.contains("chalu") ||
+                clean.contains("start") || clean.contains("चालू") || clean.contains("ऑन") || clean.contains("करो")
+            if (isOff || isOn) {
+                return SemanticIntentResult(
+                    intent = AssistantIntent.SET_DRIVING_MODE,
+                    explicitAction = true,
+                    target = if (isOff) "off" else "on",
+                    secondaryData = null,
+                    confidence = 0.97f,
+                    reason = "Explicit Driving/Bike mode toggle"
+                )
+            }
+            return SemanticIntentResult(
+                intent = AssistantIntent.RUN_ROUTINE,
+                explicitAction = true,
+                target = "driving_mode",
+                secondaryData = null,
+                confidence = 0.96f,
+                reason = "Driving mode routine trigger"
+            )
+        }
+
+        if (clean == "good night rafel" || clean == "rafel good night" ||
+            clean == "goodnight rafel" || clean == "गुड नाइट राफेल" || clean == "शुभ रात्रि राफेल" ||
+            clean.contains("good night routine") || clean.contains("night routine")
+        ) {
+            return SemanticIntentResult(
+                intent = AssistantIntent.RUN_ROUTINE,
+                explicitAction = true,
+                target = "good_night",
+                secondaryData = null,
+                confidence = 0.97f,
+                reason = "Good Night Rafel multi-action routine"
+            )
+        }
+        if (clean.contains("office mode") || clean.contains("ऑफिस मोड") || clean.contains("office routine")) {
+            return SemanticIntentResult(
+                intent = AssistantIntent.RUN_ROUTINE,
+                explicitAction = true,
+                target = "office_mode",
+                secondaryData = null,
+                confidence = 0.97f,
+                reason = "Office Mode multi-action routine"
+            )
+        }
+        if (clean.contains("study mode") || clean.contains("पढ़ाई मोड") || clean.contains("study routine")) {
+            return SemanticIntentResult(
+                intent = AssistantIntent.RUN_ROUTINE,
+                explicitAction = true,
+                target = "study_mode",
+                secondaryData = null,
+                confidence = 0.97f,
+                reason = "Study Mode multi-action routine"
+            )
+        }
+        return null
+    }
+
+    private fun matchDailyBriefing(clean: String): SemanticIntentResult? {
+        val phrases = listOf(
+            "good morning", "good morning rafel", "rafel good morning",
+            "daily briefing", "morning briefing", "aaj ka briefing", "briefing batao",
+            "mera schedule kya hai", "aaj ka schedule", "today schedule", "today s schedule",
+            "गुड मॉर्निंग", "शुभ प्रभात", "आज का ब्रीफिंग", "मेरा शेड्यूल क्या है", "आज का शेड्यूल"
+        )
+        if (phrases.any { clean == it || clean.contains(it) }) {
+            return SemanticIntentResult(
+                intent = AssistantIntent.DAILY_BRIEFING,
+                explicitAction = true,
+                target = "today",
+                secondaryData = null,
+                confidence = 0.97f,
+                reason = "Daily morning briefing request"
+            )
+        }
+        return null
+    }
+
+    private fun matchDeepLinkAction(clean: String): SemanticIntentResult? {
+        // Amazon / Flipkart search
+        val shopRegex1 = Regex("^(amazon|flipkart|अमेज़न|अमेजन|फ्लिपकार्ट)\\s+(?:par|pe|me|पर|पे|में)\\s+(.+?)\\s+(?:search\\s+karo|search|dhoondho|kholo|dikhao|खोजो|सर्च\\s+करो|दिखाओ)$")
+        shopRegex1.find(clean)?.let { m ->
+            val app = normalizeDeepLinkApp(m.groupValues[1])
+            val query = m.groupValues[2].trim()
+            if (query.isNotBlank()) {
+                return SemanticIntentResult(
+                    intent = AssistantIntent.DEEP_LINK_ACTION,
+                    explicitAction = true,
+                    target = app,
+                    secondaryData = "search:::$query",
+                    confidence = 0.97f,
+                    reason = "Deep-link search on $app for '$query'"
+                )
+            }
+        }
+        val shopRegex2 = Regex("^(?:search\\s+(?:for\\s+)?|find\\s+)(.+?)\\s+(?:on|in)\\s+(amazon|flipkart|spotify)$")
+        shopRegex2.find(clean)?.let { m ->
+            val query = m.groupValues[1].trim()
+            val app = normalizeDeepLinkApp(m.groupValues[2])
+            if (query.isNotBlank()) {
+                return SemanticIntentResult(
+                    intent = AssistantIntent.DEEP_LINK_ACTION,
+                    explicitAction = true,
+                    target = app,
+                    secondaryData = "search:::$query",
+                    confidence = 0.97f,
+                    reason = "Deep-link search on $app for '$query'"
+                )
+            }
+        }
+        // Spotify play/search
+        val spotifyRegex1 = Regex("^(spotify|स्पॉटिफाई)\\s+(?:par|pe|me|पर|पे|में)\\s+(.+?)\\s+(?:play\\s+karo|play|bajao|bajaao|chalao|search\\s+karo|search|बजाओ|चलाओ|सर्च\\s+करो)$")
+        spotifyRegex1.find(clean)?.let { m ->
+            val query = m.groupValues[2].trim()
+            if (query.isNotBlank()) {
+                val act = if (clean.contains("search") || clean.contains("सर्च")) "search" else "play"
+                return SemanticIntentResult(
+                    intent = AssistantIntent.DEEP_LINK_ACTION,
+                    explicitAction = true,
+                    target = "spotify",
+                    secondaryData = "$act:::$query",
+                    confidence = 0.97f,
+                    reason = "Spotify deep-link $act for '$query'"
+                )
+            }
+        }
+        val spotifyRegex2 = Regex("^(?:play|bajao|bajaao)\\s+(.+?)\\s+(?:on|par|in)\\s+spotify$")
+        spotifyRegex2.find(clean)?.let { m ->
+            val query = m.groupValues[1].trim()
+            if (query.isNotBlank()) {
+                return SemanticIntentResult(
+                    intent = AssistantIntent.DEEP_LINK_ACTION,
+                    explicitAction = true,
+                    target = "spotify",
+                    secondaryData = "play:::$query",
+                    confidence = 0.97f,
+                    reason = "Spotify deep-link play for '$query'"
+                )
+            }
+        }
+        // Maps category search ("maps par nearest petrol pump dikhao", "nearest atm near me")
+        val mapsRegex1 = Regex("^(?:maps|google maps|मैप्स)\\s+(?:par|pe|me|पर|पे|में)\\s+(.+?)(?:\\s+(?:dikhao|search\\s+karo|search|batao|खोजो|दिखाओ))?$")
+        mapsRegex1.find(clean)?.let { m ->
+            val query = m.groupValues[1].trim()
+            if (query.isNotBlank()) {
+                return SemanticIntentResult(
+                    intent = AssistantIntent.DEEP_LINK_ACTION,
+                    explicitAction = true,
+                    target = "maps",
+                    secondaryData = "search:::$query",
+                    confidence = 0.96f,
+                    reason = "Google Maps deep-link search for '$query'"
+                )
+            }
+        }
+        val nearMeRegex = Regex("^(?:find\\s+)?(nearest\\s+.+|.+\\s+near\\s+me|नजदीकी\\s+.+?)(?:\\s+(?:on maps|dikhao|batao|दिखाओ|बताओ))?$")
+        nearMeRegex.find(clean)?.let { m ->
+            val query = m.groupValues[1].trim()
+            if (query.isNotBlank()) {
+                return SemanticIntentResult(
+                    intent = AssistantIntent.DEEP_LINK_ACTION,
+                    explicitAction = true,
+                    target = "maps",
+                    secondaryData = "search:::$query",
+                    confidence = 0.95f,
+                    reason = "Nearby Maps search for '$query'"
+                )
+            }
+        }
+        return null
+    }
+
+    private fun normalizeDeepLinkApp(rawApp: String): String {
+        val lower = rawApp.lowercase(Locale.ROOT)
+        return when {
+            lower.contains("amazon") || lower.contains("अमेज़न") || lower.contains("अमेजन") -> "amazon"
+            lower.contains("flipkart") || lower.contains("फ्लिपकार्ट") -> "flipkart"
+            lower.contains("spotify") || lower.contains("स्पॉटिफाई") -> "spotify"
+            else -> "maps"
+        }
+    }
+
+    private fun matchClipboard(clean: String, raw: String): SemanticIntentResult? {
+        val readPhrases = listOf(
+            "clipboard me kya hai", "clipboard mein kya hai", "read clipboard", "clipboard padho",
+            "what is in my clipboard", "what is in clipboard", "क्लिपबोर्ड में क्या है", "क्लिपबोर्ड पढ़ो"
+        )
+        if (readPhrases.any { clean.contains(it) }) {
+            return SemanticIntentResult(
+                intent = AssistantIntent.READ_CLIPBOARD,
+                explicitAction = true,
+                target = "read",
+                secondaryData = null,
+                confidence = 0.97f,
+                reason = "Read clipboard text request"
+            )
+        }
+        if ((clean.contains("translate") || clean.contains("ट्रांसलेट") || clean.contains("अनुवाद")) &&
+            (clean.contains("clipboard") || clean.contains("क्लिपबोर्ड") || clean.contains("ise ") || clean.contains("इसे ") || clean.contains("copy") || clean.contains("कॉपी"))
+        ) {
+            val lang = if (clean.contains("hindi") || clean.contains("हिंदी") || clean.contains("हिन्दी")) "hindi" else "english"
+            return SemanticIntentResult(
+                intent = AssistantIntent.READ_CLIPBOARD,
+                explicitAction = true,
+                target = "translate:$lang",
+                secondaryData = raw.trim(),
+                confidence = 0.95f,
+                reason = "Translate clipboard text to $lang"
+            )
+        }
+        if ((clean.contains("formal email") || clean.contains("rewrite") || clean.contains("फॉर्मल ईमेल")) &&
+            (clean.contains("copy") || clean.contains("clipboard") || clean.contains("क्लिपबोर्ड") || clean.contains("ise ") || clean.contains("इसे ") || clean.contains("कॉपी"))
+        ) {
+            return SemanticIntentResult(
+                intent = AssistantIntent.READ_CLIPBOARD,
+                explicitAction = true,
+                target = "rewrite_formal_email",
+                secondaryData = raw.trim(),
+                confidence = 0.95f,
+                reason = "Rewrite clipboard text as formal email and copy"
+            )
+        }
+        val copyRegex = Regex("^(?:copy\\s+to\\s+clipboard|clipboard\\s+me\\s+copy\\s+karo|copy)\\s+(.+)$")
+        copyRegex.find(clean)?.let { m ->
+            val txt = m.groupValues[1].trim()
+            if (txt.isNotBlank() && txt.length > 2) {
+                return SemanticIntentResult(
+                    intent = AssistantIntent.WRITE_CLIPBOARD,
+                    explicitAction = true,
+                    target = txt,
+                    secondaryData = null,
+                    confidence = 0.92f,
+                    reason = "Explicit copy to clipboard request"
+                )
+            }
+        }
+        return null
+    }
+
+    private fun matchExpenseTracker(clean: String, raw: String): SemanticIntentResult? {
+        val summaryPhrases = listOf(
+            "kharch batao", "kharch dikhao", "total kharch", "expense summary", "hisab batao", "hisab dikhao",
+            "kitna kharch", "कुल खर्च", "खर्च बताओ", "खर्च दिखाओ", "हिसाब बताओ", "कितना खर्च"
+        )
+        if (summaryPhrases.any { clean.contains(it) }) {
+            val period = ExpenseTracker.normalizePeriod(clean)
+            return SemanticIntentResult(
+                intent = AssistantIntent.EXPENSE_SUMMARY,
+                explicitAction = true,
+                target = period,
+                secondaryData = null,
+                confidence = 0.96f,
+                reason = "Expense summary request for period=$period"
+            )
+        }
+
+        val hasAmount = Regex("""\d+""").containsMatchIn(clean)
+        val hasExpenseWord = clean.contains("kharch") || clean.contains("hisab") || clean.contains("expense") ||
+            clean.contains("spent") || clean.contains("rupaye") || clean.contains("rupees") ||
+            clean.contains("खर्च") || clean.contains("हिसाब") || clean.contains("रुपये") || clean.contains("रुपए")
+        if (hasAmount && hasExpenseWord) {
+            return SemanticIntentResult(
+                intent = AssistantIntent.LOG_EXPENSE,
+                explicitAction = true,
+                target = raw.trim(),
+                secondaryData = null,
+                confidence = 0.95f,
+                reason = "Explicit expense / hisab logging request"
+            )
+        }
+        return null
     }
 }

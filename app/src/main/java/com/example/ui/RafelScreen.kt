@@ -36,10 +36,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -93,6 +96,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.example.BuildConfig
 import com.example.RafelForegroundService
+import com.example.camera.CameraVisionManager
+import com.example.phone.IncomingCallManager
 import com.example.phone.PhoneControlManager
 import com.example.ui.settings.RafelSettingsScreen
 import com.example.ui.setup.SetupFlowScreen
@@ -205,14 +210,34 @@ fun HomeScreen(
         }
     }
 
-    // Collect real-time state from ForegroundService
+    // Collect real-time state from ForegroundService & Advanced Managers
     val voiceStateFromService by RafelForegroundService.currentStateFlow.collectAsState()
     val isMicMuted by RafelForegroundService.isMicMutedFlow.collectAsState()
     val visualizerAmplitude by RafelForegroundService.visualizerAmplitudeFlow.collectAsState()
     val serviceStarted by RafelForegroundService.isServiceRunningFlow.collectAsState()
+    val cameraVisionManager = remember { CameraVisionManager.getInstance(context) }
+    val isCameraVisionActive by cameraVisionManager.isVisionActiveFlow.collectAsState()
+    val incomingCallManager = remember { IncomingCallManager.getInstance(context) }
+    val incomingCallState by incomingCallManager.incomingCallState.collectAsState()
+    val aiModelManager = remember { com.example.ai.router.AIModelManager.getInstance(context) }
+    val isNetworkOnline by aiModelManager.healthMonitor.isOnline.collectAsState()
+    var isDrivingModeEnabled by remember { mutableStateOf(VoiceConfig.isDrivingModeEnabled(context)) }
     var isOverlayGranted by remember { mutableStateOf(com.example.util.PermissionHelper.isOverlayGranted(context)) }
     val pendingAction by PhoneControlManager.pendingActionFlow.collectAsState()
     val coroutineScope = rememberCoroutineScope()
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            val res = cameraVisionManager.startCameraVision(lifecycleOwner = lifecycleOwner)
+            RafelForegroundService.activeService?.updateForegroundServiceTypes()
+            android.widget.Toast.makeText(context, res, android.widget.Toast.LENGTH_SHORT).show()
+        } else {
+            android.widget.Toast.makeText(context, "Camera permission is required for Live Camera Vision!", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -225,12 +250,12 @@ fun HomeScreen(
         }
     }
 
-    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                 isOverlayGranted = com.example.util.PermissionHelper.isOverlayGranted(context)
                 apiKey = com.example.ai.security.SecureApiKeyStore.getApiKey(context)
+                isDrivingModeEnabled = VoiceConfig.isDrivingModeEnabled(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -325,6 +350,48 @@ fun HomeScreen(
                     containerColor = ColorCanvasDark
                 ),
                 actions = {
+                    // Live Camera Vision toggle button (48.dp minimum touch target)
+                    IconButton(
+                        onClick = {
+                            if (isCameraVisionActive) {
+                                cameraVisionManager.stopCameraVision()
+                                RafelForegroundService.activeService?.updateForegroundServiceTypes()
+                                android.widget.Toast.makeText(context, "Camera Vision stopped", android.widget.Toast.LENGTH_SHORT).show()
+                            } else if (cameraVisionManager.hasCameraPermission()) {
+                                val res = cameraVisionManager.startCameraVision(lifecycleOwner = lifecycleOwner)
+                                RafelForegroundService.activeService?.updateForegroundServiceTypes()
+                                android.widget.Toast.makeText(context, res, android.widget.Toast.LENGTH_SHORT).show()
+                            } else {
+                                cameraPermissionLauncher.launch(android.Manifest.permission.CAMERA)
+                            }
+                        },
+                        modifier = Modifier
+                            .testTag("camera_vision_button")
+                            .size(48.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .background(
+                                    if (isCameraVisionActive) CoreAmberGold.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.06f),
+                                    CircleShape
+                                )
+                                .border(
+                                    1.dp,
+                                    if (isCameraVisionActive) CoreAmberGold else ColorSubtleBorder,
+                                    CircleShape
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isCameraVisionActive) Icons.Default.Videocam else Icons.Default.VideocamOff,
+                                contentDescription = if (isCameraVisionActive) "Stop Camera Vision" else "Start Live Camera Vision",
+                                tint = if (isCameraVisionActive) CoreAmberGold else Color.White.copy(alpha = 0.9f),
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+
                     // Screen Share toggle button (48.dp minimum touch target)
                     IconButton(
                         onClick = {
@@ -579,12 +646,128 @@ fun HomeScreen(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "LIVE RAFEL",
+                        text = if (isCameraVisionActive) "LIVE CAMERA VISION" else if (isDrivingModeEnabled) "DRIVING MODE" else "LIVE RAFEL",
                         color = Color.White.copy(alpha = 0.95f),
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 2.2.sp
                     )
+                }
+
+                // Live Camera Vision compact preview card when active
+                AnimatedVisibility(
+                    visible = isCameraVisionActive,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(145.dp)
+                            .padding(vertical = 4.dp)
+                            .testTag("camera_vision_preview_card"),
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.2.dp, CoreAmberGold.copy(alpha = 0.65f)),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF0E0A16))
+                    ) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    androidx.camera.view.PreviewView(ctx).also { previewView ->
+                                        cameraVisionManager.attachPreviewView(lifecycleOwner, previewView)
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    color = Color.Black.copy(alpha = 0.65f),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text(
+                                        text = "● VISION 1 FPS",
+                                        color = CoreAmberGold,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        cameraVisionManager.stopCameraVision()
+                                        RafelForegroundService.activeService?.updateForegroundServiceTypes()
+                                    },
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .background(Color.Black.copy(alpha = 0.65f), CircleShape)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Close Camera Vision",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Incoming Call Quick Banner
+                AnimatedVisibility(
+                    visible = incomingCallState.isRinging,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                            .testTag("incoming_call_banner"),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1226)),
+                        border = BorderStroke(1.2.dp, ColorNeonGreen.copy(alpha = 0.7f))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PhoneInTalk,
+                                contentDescription = null,
+                                tint = ColorNeonGreen,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${incomingCallState.displayCaller} ka call aa raha hai",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.5.sp
+                                )
+                                Text(
+                                    text = "Say 'Decline', 'Silence', or 'Reply busy hoon'",
+                                    color = Color.White.copy(alpha = 0.65f),
+                                    fontSize = 10.5.sp
+                                )
+                            }
+                            TextButton(onClick = { incomingCallManager.silenceRinger() }) {
+                                Text("Silence", color = CoreAmberGold, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                            TextButton(onClick = { incomingCallManager.declineOrSilenceRingingCall() }) {
+                                Text("Decline", color = Color(0xFFFF8A80), fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
                 }
 
                 // CENTER: Large animated Rafel Energy Core (Cinematic AI Core presence)
@@ -601,6 +784,134 @@ fun HomeScreen(
                         serviceStarted = serviceStarted,
                         modifier = Modifier.fillMaxSize()
                     )
+                }
+
+                // Quick Mode & Action Strip (Driving Mode, Daily Briefing, Offline Voice)
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    item {
+                        Surface(
+                            onClick = {
+                                val next = !isDrivingModeEnabled
+                                isDrivingModeEnabled = next
+                                VoiceConfig.setDrivingModeEnabled(context, next)
+                                RafelForegroundService.activeService?.updateForegroundServiceTypes()
+                                android.widget.Toast.makeText(
+                                    context,
+                                    if (next) "Driving Mode ON" else "Driving Mode OFF",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            shape = RoundedCornerShape(18.dp),
+                            color = if (isDrivingModeEnabled) ColorOrangeVibrant.copy(alpha = 0.25f) else ColorGlassSurface,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isDrivingModeEnabled) ColorOrangeVibrant else ColorSubtleBorder
+                            ),
+                            modifier = Modifier.testTag("driving_mode_chip")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.DirectionsCar,
+                                    contentDescription = "Driving Mode",
+                                    tint = if (isDrivingModeEnabled) CoreAmberGold else Color.White.copy(alpha = 0.8f),
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isDrivingModeEnabled) "Driving ON" else "Driving Mode",
+                                    color = Color.White,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+
+                    item {
+                        Surface(
+                            onClick = {
+                                coroutineScope.launch {
+                                    val conv = com.example.conversation.RafelConversationManager.getInstance(context)
+                                    val engine = RafelForegroundService.activeToolEngine
+                                        ?: com.example.tools.ToolExecutionEngine(context)
+                                    conv.processUserTextMessage("Aaj ka daily briefing batao", apiKey, engine)
+                                    onNavigateToChat()
+                                }
+                            },
+                            shape = RoundedCornerShape(18.dp),
+                            color = ColorGlassSurface,
+                            border = BorderStroke(1.dp, ColorSubtleBorder),
+                            modifier = Modifier.testTag("daily_briefing_chip")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Today,
+                                    contentDescription = "Daily Briefing",
+                                    tint = ColorNeonCyan,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Daily Briefing",
+                                    color = Color.White,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+
+                    if (!isNetworkOnline || (serviceStarted && !RafelForegroundService.isLiveConnected())) {
+                        item {
+                            Surface(
+                                onClick = {
+                                    val active = RafelForegroundService.activeService
+                                    if (active != null) {
+                                        active.triggerOfflineVoiceCommand()
+                                    } else {
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            "Start Rafel first to use Offline Voice Mode.",
+                                            android.widget.Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                },
+                                shape = RoundedCornerShape(18.dp),
+                                color = Color(0xFF1A1628),
+                                border = BorderStroke(1.dp, CoreAmberGold.copy(alpha = 0.6f)),
+                                modifier = Modifier.testTag("offline_voice_chip")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.WifiOff,
+                                        contentDescription = "Offline Voice Command",
+                                        tint = CoreAmberGold,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Offline Voice",
+                                        color = CoreAmberGold,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(4.dp))

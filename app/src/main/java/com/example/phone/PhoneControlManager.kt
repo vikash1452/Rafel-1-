@@ -30,14 +30,21 @@ import android.telephony.TelephonyManager
 import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import com.example.accessibility.RafelAccessibilityService
+import com.example.memory.RafelMemoryDatabase
+import com.example.notification.RafelNotificationListenerService
 import com.example.screen.ScreenCaptureManager
+import com.example.tools.AppLauncherTool
+import com.example.tools.ClipboardHelper
+import com.example.tools.ClipboardReadResult
 import com.example.voice.RafelLogger
+import com.example.voice.VoiceConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -1398,5 +1405,115 @@ class PhoneControlManager(private val context: Context) {
         } else {
             "RECENT_CALLS ($normFilter):\n${entries.joinToString("\n")}"
         }
+    }
+
+    fun setDrivingMode(enabled: Boolean): String {
+        VoiceConfig.setDrivingModeEnabled(context, enabled)
+        return if (enabled) {
+            "SUCCESS: Driving / Bike Mode ON. Incoming messages and calls will be announced hands-free."
+        } else {
+            "SUCCESS: Driving / Bike Mode OFF."
+        }
+    }
+
+    fun readClipboard(): String {
+        return when (val res = ClipboardHelper.readClipboard(context)) {
+            is ClipboardReadResult.Success -> "CLIPBOARD_TEXT: ${res.text}"
+            is ClipboardReadResult.Empty -> "CLIPBOARD_EMPTY: Clipboard me abhi koi text nahi hai."
+            is ClipboardReadResult.Restricted -> "CLIPBOARD_RESTRICTED: ${res.reason}"
+        }
+    }
+
+    fun writeClipboard(text: String): String {
+        return ClipboardHelper.writeClipboard(context, text)
+    }
+
+    fun deepLinkAction(app: String, action: String = "search", query: String): String {
+        return AppLauncherTool(context).deepLinkAction(app, action, query)
+    }
+
+    fun getTodayCalendarSummary(): String {
+        val hasCalendar = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_CALENDAR
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasCalendar) {
+            return "Calendar: Permission not granted (grant Read Calendar for schedule)."
+        }
+        return try {
+            val now = System.currentTimeMillis()
+            val endCal = Calendar.getInstance().apply {
+                timeInMillis = now
+                set(Calendar.HOUR_OF_DAY, 23)
+                set(Calendar.MINUTE, 59)
+                set(Calendar.SECOND, 59)
+            }
+            val projection = arrayOf(
+                CalendarContract.Events.TITLE,
+                CalendarContract.Events.DTSTART
+            )
+            val selection = "${CalendarContract.Events.DTSTART} >= ? AND ${CalendarContract.Events.DTSTART} <= ? AND ${CalendarContract.Events.DELETED} != 1"
+            val selectionArgs = arrayOf(now.toString(), endCal.timeInMillis.toString())
+            val events = mutableListOf<String>()
+            val timeFmt = SimpleDateFormat("hh:mm a", Locale.getDefault())
+            context.contentResolver.query(
+                CalendarContract.Events.CONTENT_URI,
+                projection,
+                selection,
+                selectionArgs,
+                "${CalendarContract.Events.DTSTART} ASC"
+            )?.use { cursor ->
+                val titleIdx = cursor.getColumnIndex(CalendarContract.Events.TITLE)
+                val startIdx = cursor.getColumnIndex(CalendarContract.Events.DTSTART)
+                while (cursor.moveToNext() && events.size < 5) {
+                    val title = if (titleIdx >= 0) cursor.getString(titleIdx)?.trim() else null
+                    val startMs = if (startIdx >= 0) cursor.getLong(startIdx) else 0L
+                    if (!title.isNullOrBlank()) {
+                        val tStr = if (startMs > 0L) timeFmt.format(Date(startMs)) else "Today"
+                        events.add("$title ($tStr)")
+                    }
+                }
+            }
+            if (events.isEmpty()) {
+                "Calendar: Aaj koi upcoming event nahi hai."
+            } else {
+                "Calendar (${events.size}): ${events.joinToString("; ")}"
+            }
+        } catch (e: Exception) {
+            "Calendar: Unavailable (${e.message})"
+        }
+    }
+
+    suspend fun getDailyBriefing(): String = withContext(Dispatchers.IO) {
+        val calendarSummary = getTodayCalendarSummary()
+        val reminders = runCatching {
+            RafelMemoryDatabase.getInstance(context).memoryDao()
+                .getUpcomingReminders(System.currentTimeMillis())
+        }.getOrDefault(emptyList())
+        val reminderSummary = if (reminders.isEmpty()) {
+            "Reminders: Koi pending reminder nahi hai."
+        } else {
+            val fmt = SimpleDateFormat("hh:mm a", Locale.getDefault())
+            "Reminders (${reminders.size}): " + reminders.take(4).joinToString("; ") {
+                "${it.title} (${fmt.format(Date(it.triggerAtMillis))})"
+            }
+        }
+        val unreadMsgs = RafelNotificationListenerService.getRecentMessages(limit = 3)
+        val msgSummary = if (unreadMsgs.isEmpty()) {
+            "Messages: Koi naya unread message nahi hai."
+        } else {
+            "Unread Messages (${unreadMsgs.size}): " + unreadMsgs.joinToString("; ") {
+                "${it.senderName} (${it.platform.displayName}): ${it.previewText.take(45)}"
+            }
+        }
+        val battery = readBatteryStatus()
+        val network = readNetworkStatus()
+        val isOnline = !network.contains("Offline", ignoreCase = true)
+        val weatherHint = if (isOnline) {
+            "Weather: Online — agar aaj ka mausam jaanna hai to Google Search se live weather bata sakti hoon."
+        } else {
+            "Weather: Offline mode — live weather check karne ke liye internet chahiye."
+        }
+        "DAILY_BRIEFING:\n- $calendarSummary\n- $reminderSummary\n- $msgSummary\n- $battery | $network\n- $weatherHint"
     }
 }

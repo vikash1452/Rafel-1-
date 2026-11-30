@@ -11,6 +11,7 @@ object VoiceConfig {
     const val PREFS_NAME = "RafelPrefs"
     const val KEY_GOOGLE_SEARCH_GROUNDING = "google_search_grounding_enabled"
     const val KEY_WAKE_WORD_ENABLED = "wake_word_enabled"
+    const val KEY_DRIVING_MODE = "driving_mode_enabled"
 
     // Microphone Input (Gemini Live expects 16kHz, 16-bit PCM, Mono)
     const val SAMPLE_RATE_IN = 16000
@@ -95,6 +96,18 @@ object VoiceConfig {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_WAKE_WORD_ENABLED, enabled)
+            .apply()
+    }
+
+    fun isDrivingModeEnabled(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_DRIVING_MODE, false)
+    }
+
+    fun setDrivingModeEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_DRIVING_MODE, enabled)
             .apply()
     }
 }

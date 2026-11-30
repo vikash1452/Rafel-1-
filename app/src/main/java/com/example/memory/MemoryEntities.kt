@@ -36,3 +36,12 @@ data class ReminderEntity(
     val isCompleted: Boolean = false,
     val createdAt: Long = System.currentTimeMillis()
 )
+
+@Entity(tableName = "expenses")
+data class ExpenseEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val amount: Double,
+    val category: String,
+    val note: String = "",
+    val timestamp: Long = System.currentTimeMillis()
+)
