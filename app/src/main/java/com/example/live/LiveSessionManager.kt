@@ -128,19 +128,20 @@ class LiveSessionManager(
         putJsonArray("functionDeclarations") {
             add(buildJsonObject {
                 put("name", "openApp")
-                put("description", "Open an installed Android application, such as WhatsApp, Instagram, YouTube, Settings, Phone, Camera, or Calculator.")
+                put("description", "Open an installed Android application, such as WhatsApp, Instagram, YouTube, Settings, Phone, Camera, or Calculator. ALWAYS call this tool when the user asks to open/kholo/launch an app.")
                 putJsonObject("parameters") {
                     put("type", "OBJECT")
                     putJsonObject("properties") {
                         putJsonObject("appName") {
                             put("type", "STRING")
-                            put("description", "The name of the app to launch (e.g. 'WhatsApp', 'Instagram', 'YouTube', 'Settings', 'Phone')")
+                            put("description", "The name of the app to launch in English (e.g. 'WhatsApp', 'Instagram', 'YouTube', 'Settings', 'Phone')")
                         }
                         putJsonObject("packageName") {
                             put("type", "STRING")
-                            put("description", "Optional Android package name (e.g. 'com.whatsapp')")
+                            put("description", "Optional Android package name (e.g. 'com.whatsapp'). Omit if unsure.")
                         }
                     }
+                    putJsonArray("required") { add("appName") }
                 }
             })
             add(buildJsonObject {
@@ -1327,6 +1328,7 @@ class LiveSessionManager(
 PHONE TOOLS (SILENT & NATURAL):
 - Default to normal conversation. Greetings or casual talk ("Hello", "Hi", "Hey Rafel", "Hello Rahul", "Kya haal hai") NEVER call any tool—"Hello" never means "Call".
 - Only call tools on an explicit action verb: `searchAndCallContact` (call/phone lagao), `openApp` (open/kholo), `searchYouTube` (YouTube par video/song search karo), `sendWhatsAppMessage` (WhatsApp bhejo), `composeMessage` (Instagram/Telegram/Messenger/Signal/SMS draft), `readRecentMessages`, `explainMessage`, `sendSms`, `describeScreen`, `setAlarm`, `setTimer`, `toggleDeviceSetting`, `controlMedia`, `getDeviceStatus`, `saveNote`, `getNotes`, `setReminder`, `readScreenText`, `accessibilityGesture`, `getRecentCalls`, `startCameraVision`, `stopCameraVision`, `captureCameraSnapshot`, `announceIncomingCall`, `handleIncomingCallAction`, `setDrivingMode`, `runRoutine`, `getDailyBriefing`, `deepLinkAction`, `readClipboard`, `writeClipboard`, `logExpense`, `getExpenseSummary`, `saveUserRule`, `listUserRules`, `deleteUserRule`, `runMacro`, `scanQrBarcode`, `flipCamera`, `playMusicVibe`, `showWhiteboard`, `scheduleDailyTask`, `openInBrowser`, `configureAutoReply`, `summarizeGroupMessages`, `triggerSos` (ONLY on explicit emergency SOS command).
+- App open rule: Whenever the user asks to open/kholo/launch/chalao any app (e.g. "WhatsApp खोलो", "Open WhatsApp", "व्हाट्सऐप खोल दो", "Instagram kholo", "Settings kholo"), ALWAYS call `openApp(appName=...)` immediately — NEVER verbally claim you opened the app without calling `openApp`.
 - YouTube rule: Whenever the user asks to search, play, show, or find a video/song on YouTube (e.g. "YouTube par Arijit Singh dikhao", "YouTube par DJ song search karo", "play lofi on YouTube"), ALWAYS call `searchYouTube(query)`—NEVER call `googleSearch` or plain `openApp("YouTube")`.
 - Follow-up context: When user says "usi ko" / "usko" / "him" / "her" / "them" right after checking recent calls or messaging/calling someone, use that contact name (or pass the pronoun so the phone controller resolves it).
 - Execute tools silently without announcing your plan. Never invent phone numbers or dial 121; always pass the exact spoken `contactName`.
@@ -1770,6 +1772,7 @@ PHONE TOOLS (SILENT & NATURAL):
                         jsonMsg.get("turnComplete")?.jsonPrimitive?.booleanOrNull == true
 
                 if (isTurnComplete) {
+                    var completedTurnForFallback: ActiveUserTurn? = null
                     synchronized(turnSyncLock) {
                         val t = currentTurn
                         val finalUserText = t?.transcript?.trim()
@@ -1778,7 +1781,9 @@ PHONE TOOLS (SILENT & NATURAL):
                             com.example.conversation.RafelConversationManager.getInstance(context)
                                 .updateUserVoiceTranscript(t.turnId, finalUserText, persistToDb = true)
                         }
+                        completedTurnForFallback = t
                     }
+                    completedTurnForFallback?.let { maybeExecuteMissedVoiceActionOnTurnComplete(it) }
                     if (currentTurnOutputTranscript.isNotEmpty()) {
                         updateAssistantOutputTranscript(currentTurnOutputTranscript.toString(), persistToDb = true)
                     }
@@ -1866,6 +1871,8 @@ PHONE TOOLS (SILENT & NATURAL):
         @Volatile var transcript: String? = null,
         val consumed: AtomicBoolean = AtomicBoolean(false),
         val executedToolCallIds: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf()),
+        val modelEmittedToolCall: AtomicBoolean = AtomicBoolean(false),
+        val fallbackActionExecuted: AtomicBoolean = AtomicBoolean(false),
         @Volatile var hasUiMessage: Boolean = false,
         @Volatile var persistedToDb: Boolean = false
     )
@@ -2010,6 +2017,10 @@ PHONE TOOLS (SILENT & NATURAL):
     @Volatile private var lastToolResult: String? = null
 
     private fun executeToolAndRespond(id: String, name: String, args: JsonObject) {
+        // Mark synchronously that the model emitted a toolCall for the current turn before coroutine launch
+        synchronized(turnSyncLock) {
+            currentTurn?.modelEmittedToolCall?.set(true)
+        }
         // Create an immutable decision envelope for this tool call from current turn
         val turnSnapshot = getCurrentTurnSnapshot(toolCallId = id)
         lastToolName = name
@@ -2052,6 +2063,76 @@ PHONE TOOLS (SILENT & NATURAL):
             webSocket?.send(responseMsg.toString())
             startWatchdog(turnSnapshot.userTurnId, currentGenerationId.get())
         }
+    }
+
+    /**
+     * Safety-net for Gemini Live turns where the audio model replies verbally (e.g. "WhatsApp khol diya!")
+     * without emitting a toolCall frame. Only runs once per turn when NO tool was executed during the turn
+     * and the verified user transcript clearly matches a safe, non-destructive local phone action.
+     */
+    internal fun mapSafeFallbackVoiceAction(transcript: String): Pair<String, JsonObject>? {
+        val clean = transcript.trim()
+        if (clean.isBlank()) return null
+        val intentResult = com.example.tools.AssistantIntentRouter.classifyIntent(clean)
+        if (!intentResult.explicitAction || intentResult.confidence < 0.90f) return null
+        return when (intentResult.intent) {
+            com.example.tools.AssistantIntent.OPEN_APP -> {
+                val targetApp = intentResult.target?.takeIf { it.isNotBlank() } ?: return null
+                "openApp" to buildJsonObject { put("appName", targetApp) }
+            }
+            com.example.tools.AssistantIntent.SEARCH_YOUTUBE -> {
+                val query = intentResult.target?.takeIf { it.isNotBlank() } ?: return null
+                "searchYouTube" to buildJsonObject { put("query", query) }
+            }
+            com.example.tools.AssistantIntent.DEVICE_CONTROL -> {
+                when (intentResult.target) {
+                    "torch_on" -> "toggleTorch" to buildJsonObject { put("enable", true) }
+                    "torch_off" -> "toggleTorch" to buildJsonObject { put("enable", false) }
+                    "volume_up" -> "adjustVolume" to buildJsonObject { put("direction", "up") }
+                    "volume_down" -> "adjustVolume" to buildJsonObject { put("direction", "down") }
+                    else -> null
+                }
+            }
+            com.example.tools.AssistantIntent.SCAN_QR_BARCODE -> "scanQrBarcode" to buildJsonObject {}
+            com.example.tools.AssistantIntent.START_CAMERA_VISION -> "startCameraVision" to buildJsonObject {}
+            com.example.tools.AssistantIntent.STOP_CAMERA_VISION -> "stopCameraVision" to buildJsonObject {}
+            com.example.tools.AssistantIntent.PLAY_MUSIC_VIBE -> {
+                val vibe = intentResult.target?.takeIf { it.isNotBlank() } ?: "chill"
+                "playMusicVibe" to buildJsonObject { put("vibe", vibe) }
+            }
+            com.example.tools.AssistantIntent.OPEN_IN_BROWSER -> {
+                val urlOrQuery = intentResult.target?.takeIf { it.isNotBlank() } ?: return null
+                "openInBrowser" to buildJsonObject { put("urlOrQuery", urlOrQuery) }
+            }
+            else -> null
+        }
+    }
+
+    internal fun maybeExecuteMissedVoiceActionOnTurnComplete(turn: ActiveUserTurn): Boolean {
+        val transcript = turn.transcript?.trim().orEmpty()
+        if (transcript.isBlank()) return false
+        if (turn.modelEmittedToolCall.get() || turn.executedToolCallIds.isNotEmpty() || turn.consumed.get()) return false
+        val mapped = mapSafeFallbackVoiceAction(transcript) ?: return false
+        if (!turn.fallbackActionExecuted.compareAndSet(false, true)) return false
+
+        val (toolName, toolArgs) = mapped
+        val fallbackCallId = "live_fallback_${turn.turnId}_$toolName"
+        val turnSnapshot = UserTurnContext(
+            userTurnId = turn.turnId,
+            transcript = transcript,
+            toolCallId = fallbackCallId,
+            consumedFlag = turn.consumed,
+            executedToolCallIds = turn.executedToolCallIds
+        )
+        lastToolName = toolName
+        lastToolArgs = toolArgs.toString()
+        android.util.Log.i("RAFEL-DIAGNOSTIC", "LIVE_FALLBACK_ACTION: Model skipped toolCall for '$transcript'; executing $toolName($toolArgs) locally.")
+        scope.launch {
+            val resultStr = toolEngine.execute(toolName, toolArgs, turnSnapshot)
+            lastToolResult = resultStr
+            android.util.Log.i("RAFEL-DIAGNOSTIC", "LIVE_FALLBACK_ACTION_RESULT: $toolName -> $resultStr")
+        }
+        return true
     }
 
     /**

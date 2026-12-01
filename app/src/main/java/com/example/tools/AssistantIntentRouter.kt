@@ -604,6 +604,11 @@ object AssistantIntentRouter {
         val waKeywords = listOf("whatsapp", "व्हाट्सएप")
         val matchedWa = waKeywords.firstOrNull { waClean.contains(it) } ?: return null
 
+        // Any explicit app-open request (e.g. "WhatsApp खोलो", "WhatsApp खोल दो", "व्हाट्सऐप ओपन कर दो")
+        // must route to OPEN_APP, never SEND_WHATSAPP.
+        if (matchOpenApp(clean, raw) != null) {
+            return null
+        }
         if (waClean in listOf(
                 "open whatsapp", "whatsapp kholo", "launch whatsapp", "whatsapp open karo", "start whatsapp",
                 "whatsapp chalu karo", "whatsapp chalao",
@@ -697,9 +702,13 @@ object AssistantIntentRouter {
         if (target == null) {
             val enPattern1 = Regex("^(?:send\\s+(?:a\\s+)?whatsapp(?:\\s+message)?\\s+to|whatsapp|message\\s+on\\s+whatsapp\\s+to)\\s+([$TARGET_CHARS]+?)(?:\\s+(?:saying|with|that|message)\\s+(.+))?$")
             enPattern1.find(waClean)?.let {
-                target = it.groupValues[1].trim()
-                if (it.groupValues.size > 2 && it.groupValues[2].isNotBlank()) {
-                    message = it.groupValues[2].trim()
+                val candidateTarget = it.groupValues[1].trim()
+                val openVerbTokens = listOf("khol", "open", "launch", "start", "chalu", "chalao", "खोल", "ओपन", "चालू", "चला")
+                if (openVerbTokens.none { token -> candidateTarget.contains(token) }) {
+                    target = candidateTarget
+                    if (it.groupValues.size > 2 && it.groupValues[2].isNotBlank()) {
+                        message = it.groupValues[2].trim()
+                    }
                 }
             }
         }
@@ -1100,46 +1109,79 @@ object AssistantIntentRouter {
     }
 
     private fun matchOpenApp(clean: String, raw: String): SemanticIntentResult? {
+        val normalized = clean
+            .replace("'", " ")
+            .replace("’", " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
         val openVerbs = listOf(
-            "open ", "launch ", "start ", " kholo", " khol", " open karo", " chalao", " chala", " launch karo",
-            " खोलो", " खोल दो", " खोल", " चलाओ", " चला दो", " चला", " चालू करो", " शुरू करो", " ओपन करो", " ओपन", " लॉन्च करो"
+            "open ", "launch ", "start ", "kholo ", "khol do ", "open karo ", "open kar do ",
+            "chalu karo ", "chalao ", "खोलो ", "खोल दो ", "ओपन करो ", "ओपन कर दो ", "चालू करो ",
+            " kholo", " khol", " open karo", " open kar do", " open", " chalao", " chala", " chalu karo", " chalu kar do",
+            " launch karo", " start karo",
+            " खोलो", " खोल दो", " खोलिए", " खोल देना", " खोल के दो", " खोल कर दिखाओ", " खोल",
+            " चलाओ", " चला दो", " चला", " चालू करो", " चालू कर दो", " शुरू करो",
+            " ओपन करो", " ओपन कर दो", " ओपन", " लॉन्च करो"
         )
-        val hasOpenVerb = openVerbs.any { clean.startsWith(it) || clean.endsWith(it) || clean.contains(it) }
+        val hasOpenVerb = openVerbs.any { normalized.startsWith(it) || normalized.endsWith(it) || normalized.contains(it) }
         if (!hasOpenVerb) return null
+
+        // Strip common spoken Hindi/Hinglish/English polite wrappers at edges
+        val stripped = normalized
+            .replace(Regex("^(?:(?:hey|hi|hello|rafel|राफेल|रफेल|जरा|ज़रा|प्लीज|please|pls|plz|भाई|यार|bro|bhai|yaar|jara|zara|मेरा|मेरी|mera|meri|my)\\s+)+"), "")
+            .replace(Regex("(?:\\s+(?:please|pls|plz|bro|bhai|yaar|na|ना|भाई|यार|प्लीज|जरा|ज़रा|जी))+$"), "")
+            .trim()
 
         var appName: String? = null
 
-        Regex("^(?:open|launch|start)\\s+([$TARGET_CHARS]+)$").find(clean)?.let {
-            appName = it.groupValues[1].trim()
-        }
+        // 1. Verb-first: "open WhatsApp", "kholo WhatsApp", "open kar do WhatsApp", "खोलो व्हाट्सऐप"
+        Regex("^(?:open kar do|open karo|open|launch karo|launch|start karo|start|khol do|kholo|chalu kar do|chalu karo|chalao|खोल दो|खोलो|खोलिए|ओपन कर दो|ओपन करो|चालू कर दो|चालू करो)\\s+(?:my\\s+|mera\\s+|meri\\s+|मेरा\\s+|मेरी\\s+)?([$TARGET_CHARS]+?)(?:\\s+(?:ko|को))?$")
+            .find(stripped)?.let {
+                appName = it.groupValues[1].trim()
+            }
 
+        // 2. App-first: "WhatsApp kholo", "WhatsApp ko open kar do", "व्हाट्सऐप खोल दो", "WhatsApp खोलिए"
         if (appName == null) {
-            Regex("^([$TARGET_CHARS]+?)\\s+(?:kholo|khol do|khol|chalao|chala do|chala|open karo|launch karo|खोलो|खोल दो|खोल|चलाओ|चला दो|चला|चालू करो|शुरू करो|ओपन करो|ओपन|लॉन्च करो)$")
-                .find(clean)?.let {
+            Regex("^([$TARGET_CHARS]+?)(?:\\s+(?:ko|को))?\\s+(?:khol do na|khol do|khol dena|khol ke do|khol kar dikhao|kholo na|kholo|khol|chalao|chala do|chala|chalu kar do|chalu karo|open kar do|open karo|open|launch karo|launch|start karo|start|खोल दो ना|खोल कर दिखाओ|खोल के दो|खोल देना|खोल दो|खोलो ना|खोलिए|खोलो|खोल|चलाओ|चला दो|चला|चालू कर दो|चालू करो|शुरू करो|ओपन कर दो|ओपन करो|ओपन|लॉन्च करो)$")
+                .find(stripped)?.let {
                     appName = it.groupValues[1].trim()
                 }
         }
 
         if (!appName.isNullOrBlank()) {
             val cleanApp = appName!!
-                .replace(Regex("(?i)\\bapp\\b"), "")
-                .replace("ऐप", "")
+                .replace(Regex("(?i)\\bwhat\\s+s\\s+app\\b"), "whatsapp")
+                .replace(Regex("(?i)\\bwhats\\s+app\\b"), "whatsapp")
+                .replace("व्हाट्स ऐप", "व्हाट्सऐप")
+                .replace("वॉट्स ऐप", "व्हाट्सऐप")
+                .replace("व्हाट्स एप", "व्हाट्सऐप")
+                .replace(Regex("(?i)\\b(?:app|application|mera|meri|my|ko)\\b"), " ")
+                .replace(Regex("(?:^|\\s)(?:ऐप|एप|मेरा|मेरी|को)(?:\\s|$)"), " ")
+                .replace(Regex("(?:^|\\s)(?:ऐप|एप|मेरा|मेरी|को)(?:\\s|$)"), " ")
                 .replace(Regex("\\s+"), " ")
                 .trim()
                 .ifBlank { appName!! }
             if (cleanApp.isNotBlank() && !isGreetingWord(cleanApp)) {
                 val canonicalTarget = when (cleanApp.lowercase(Locale.ROOT)) {
-                    "whatsapp", "wa", "व्हाट्सएप", "व्हाट्सऐप", "वॉट्सऐप", "वाट्सएप" -> "WhatsApp"
-                    "instagram", "insta", "ig", "इंस्टाग्राम", "इंस्टा" -> "Instagram"
-                    "youtube", "yt", "यूट्यूब" -> "YouTube"
+                    "whatsapp", "wa", "whats app", "what s app", "watsapp", "whatsap", "whatsapp business",
+                    "व्हाट्सएप", "व्हाट्सऐप", "वॉट्सऐप", "वॉट्सएप", "वाट्सएप", "वाट्सऐप",
+                    "व्हाट्सअप", "व्हाट्स ऐप", "वॉट्स ऐप", "व्हाट्स एप" -> "WhatsApp"
+                    "instagram", "insta", "ig", "इंस्टाग्राम", "इंस्टा", "इन्स्टा" -> "Instagram"
+                    "youtube", "you tube", "yt", "यूट्यूब", "यू ट्यूब" -> "YouTube"
+                    "telegram", "टेलीग्राम" -> "Telegram"
+                    "messenger", "मैसेंजर" -> "Messenger"
                     "settings", "setting", "सेटिंग्स", "सेटिंग" -> "Settings"
                     "phone", "dialer", "call", "caller", "फोन", "फ़ोन", "डायलर" -> "Phone"
                     "camera", "kamera", "कैमरा" -> "Camera"
                     "gallery", "photos", "गैलरी", "फोटो", "फ़ोटो" -> "Gallery"
-                    "maps", "google maps", "मैप्स", "गूगल मैप्स" -> "Maps"
+                    "maps", "google maps", "मैप", "मैप्स", "गूगल मैप्स" -> "Maps"
                     "gmail", "जीमेल" -> "Gmail"
                     "chrome", "क्रोम" -> "Chrome"
                     "calculator", "कैलकुलेटर" -> "Calculator"
+                    "spotify", "स्पॉटिफाई" -> "Spotify"
+                    "amazon", "अमेज़न", "अमेजन" -> "Amazon"
+                    "flipkart", "फ्लिपकार्ट" -> "Flipkart"
                     else -> formatContactTarget(cleanApp)
                 }
                 return SemanticIntentResult(

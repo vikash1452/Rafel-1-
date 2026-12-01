@@ -22,6 +22,16 @@ import com.example.voice.assistant.RafelAssistActivity
 
 class MainActivity : FragmentActivity() {
 
+    companion object {
+        @Volatile
+        private var foregroundActivityRef: java.lang.ref.WeakReference<android.app.Activity>? = null
+
+        fun getForegroundActivity(): android.app.Activity? {
+            val activity = foregroundActivityRef?.get() ?: return null
+            return if (!activity.isFinishing && !activity.isDestroyed) activity else null
+        }
+    }
+
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
@@ -80,6 +90,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        foregroundActivityRef = java.lang.ref.WeakReference(this)
         // App is now foregrounded in full UI; hide floating overlay
         RafelForegroundService.hideFloating()
 
@@ -93,6 +104,13 @@ class MainActivity : FragmentActivity() {
             }
             service.proactiveManager.onAppForegrounded(isSessionActive = liveConnected || RafelForegroundService.isMicActive())
         }
+    }
+
+    override fun onPause() {
+        if (foregroundActivityRef?.get() === this) {
+            foregroundActivityRef = null
+        }
+        super.onPause()
     }
 
     override fun onStop() {
@@ -127,6 +145,9 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onDestroy() {
+        if (foregroundActivityRef?.get() === this) {
+            foregroundActivityRef = null
+        }
         super.onDestroy()
     }
 

@@ -131,14 +131,14 @@ object ToolSafetyGate {
                     )
                 }
 
-                val targetArg = args["contactName"]?.jsonPrimitive?.content
-                    ?: args["recipient"]?.jsonPrimitive?.content
-                    ?: args["name"]?.jsonPrimitive?.content
-                    ?: args["query"]?.jsonPrimitive?.content
-                    ?: args["phoneNumber"]?.jsonPrimitive?.content
-                    ?: args["packageName"]?.jsonPrimitive?.content
-                    ?: args["appName"]?.jsonPrimitive?.content
-                    ?: args["destination"]?.jsonPrimitive?.content
+                val targetArg = args["contactName"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                    ?: args["recipient"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                    ?: args["name"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                    ?: args["query"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                    ?: args["phoneNumber"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                    ?: args["appName"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                    ?: args["packageName"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                    ?: args["destination"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
                     ?: "model_target"
 
                 turnContext?.recordToolCallExecuted(toolCallId)
@@ -235,8 +235,8 @@ object ToolSafetyGate {
             ?: args["target"]?.jsonPrimitive?.content
             ?: semanticResult.target
 
-        val appTarget = args["packageName"]?.jsonPrimitive?.content
-            ?: args["appName"]?.jsonPrimitive?.content
+        val appTarget = args["appName"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() }
+            ?: args["packageName"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() }
             ?: semanticResult.target
 
         val queryTarget = args["query"]?.jsonPrimitive?.content
@@ -481,15 +481,22 @@ object ToolSafetyGate {
                     lowerTranscript.contains("start") ||
                     lowerTranscript.contains("chalao") ||
                     lowerTranscript.contains("chala") ||
+                    lowerTranscript.contains("chalu") ||
+                    lowerTranscript.contains("dikhao") ||
                     lowerTranscript.contains("खोलो") ||
                     lowerTranscript.contains("खोल दो") ||
+                    lowerTranscript.contains("खोलिए") ||
                     lowerTranscript.contains("खोल") ||
+                    lowerTranscript.contains("खुल") ||
                     lowerTranscript.contains("चलाओ") ||
                     lowerTranscript.contains("चला") ||
+                    lowerTranscript.contains("चालू") ||
                     lowerTranscript.contains("ओपन") ||
+                    lowerTranscript.contains("दिखाओ") ||
+                    lowerTranscript.contains("शुरू") ||
                     lowerTranscript.contains("लॉन्च")
-                val effectiveApp = args["packageName"]?.jsonPrimitive?.content
-                    ?: args["appName"]?.jsonPrimitive?.content
+                val effectiveApp = args["appName"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() }
+                    ?: args["packageName"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() }
                     ?: matchedOpen?.target
                     ?: appTarget
                 val isAllowed = (matchedOpen != null || (hasExplicitOpenVerb && !effectiveApp.isNullOrBlank())) &&

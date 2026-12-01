@@ -372,27 +372,7 @@ private fun Step1ConnectBrain(onNext: () -> Unit) {
                 )
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
-
-            Text(
-                text = "Connect Rafel's Brain",
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color.White,
-                textAlign = TextAlign.Center
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Text(
-                text = "Rafel uses Google's ultra-low-latency Gemini Live audio system to think, understand Hindi & English, and speak with natural human prosody.",
-                fontSize = 14.sp,
-                color = Color.White.copy(alpha = 0.72f),
-                textAlign = TextAlign.Center,
-                lineHeight = 20.sp
-            )
-
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
             // Compact 4-Step Hinglish Guide Card (Above AI Connection Status)
             Card(

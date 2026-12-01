@@ -56,7 +56,8 @@ class Step1ConnectBrainTest {
         composeRule.mainClock.advanceTimeBy(150L)
 
         composeRule.onNodeWithText("RAFEL SETUP").assertIsDisplayed()
-        composeRule.onNodeWithText("Connect Rafel's Brain").assertIsDisplayed()
+        composeRule.onNodeWithText("Connect Rafel's Brain").assertDoesNotExist()
+        composeRule.onNodeWithText("Rafel uses Google's ultra-low-latency", substring = true).assertDoesNotExist()
         composeRule.onNodeWithText("AI Connection Status").assertIsDisplayed()
         composeRule.onNodeWithTag("gemini_api_key_input").assertIsDisplayed()
         composeRule.onNodeWithTag("test_connection_button").assertIsDisplayed()

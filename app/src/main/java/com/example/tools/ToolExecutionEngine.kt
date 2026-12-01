@@ -46,13 +46,32 @@ class ToolExecutionEngine(private val context: Context) {
 
             val result = when (name) {
                 "openApp" -> {
-                    val appName = args["packageName"]?.jsonPrimitive?.content
-                        ?: args["appName"]?.jsonPrimitive?.content
+                    val requestedPkg = args["packageName"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() }
+                    val requestedApp = args["appName"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() }
+                    val fallbackTarget = gateDecision.target?.trim()?.takeIf { it.isNotBlank() && it != "model_target" }
+
+                    val primaryTarget = requestedApp ?: requestedPkg ?: fallbackTarget
                         ?: return@withContext "Error: Missing app name"
                     if (BuildConfig.DEBUG) {
-                        android.util.Log.i("RAFEL_MESSAGE_TRACE", "Stage 3 parsed: appName=$appName")
+                        android.util.Log.i("RAFEL_MESSAGE_TRACE", "Stage 3 parsed: primaryTarget=$primaryTarget (appName=$requestedApp, packageName=$requestedPkg)")
                     }
-                    appLauncher.launchApp(appName).toAiResponse()
+                    var launchResult = appLauncher.launchApp(primaryTarget)
+                    if (launchResult !is AppLaunchResult.Success && requestedPkg != null && !requestedPkg.equals(primaryTarget, ignoreCase = true)) {
+                        val pkgResult = appLauncher.launchApp(requestedPkg)
+                        if (pkgResult is AppLaunchResult.Success) {
+                            launchResult = pkgResult
+                        }
+                    }
+                    if (launchResult !is AppLaunchResult.Success && fallbackTarget != null &&
+                        !fallbackTarget.equals(primaryTarget, ignoreCase = true) &&
+                        !fallbackTarget.equals(requestedPkg, ignoreCase = true)
+                    ) {
+                        val fallbackResult = appLauncher.launchApp(fallbackTarget)
+                        if (fallbackResult is AppLaunchResult.Success) {
+                            launchResult = fallbackResult
+                        }
+                    }
+                    launchResult.toAiResponse()
                 }
                 "searchAndCallContact" -> {
                     val contactName = args["contactName"]?.jsonPrimitive?.content

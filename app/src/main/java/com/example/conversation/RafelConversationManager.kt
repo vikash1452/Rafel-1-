@@ -807,7 +807,6 @@ class RafelConversationManager private constructor(private val appContext: Conte
                 val targetApp = intentResult.target ?: "Settings"
                 Pair("openApp", buildJsonObject {
                     put("appName", targetApp)
-                    put("packageName", targetApp)
                 })
             }
             AssistantIntent.CALL_CONTACT -> {

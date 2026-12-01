@@ -111,11 +111,41 @@ class PhoneControlManager(private val context: Context) {
         }
 
         /**
-         * Background-safe Activity launcher supporting API 34+ BAL options and PendingIntent fallback.
+         * Background-safe Activity launcher supporting active foreground Activity priority,
+         * API 34+ BAL options, and PendingIntent fallback.
          * Returns false immediately on ActivityNotFoundException so callers can run clean fallbacks.
          */
         fun startActivitySafe(context: Context, intent: Intent): Boolean {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val launchIntent = Intent(intent).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            }
+
+            // 1. Prefer an active resumed foreground Activity (exempt from Android 12–15 BAL blocks)
+            val foregroundActivity = com.example.MainActivity.getForegroundActivity()
+            if (foregroundActivity != null) {
+                try {
+                    foregroundActivity.startActivity(launchIntent)
+                    return true
+                } catch (_: android.content.ActivityNotFoundException) {
+                    return false
+                } catch (_: Exception) {
+                    // Fall through to Service/Context + PendingIntent BAL-safe launch below
+                }
+            }
+
+            // 2. If caller passed an Activity context directly, use it
+            if (context is android.app.Activity && !context.isFinishing && !context.isDestroyed) {
+                try {
+                    context.startActivity(launchIntent)
+                    return true
+                } catch (_: android.content.ActivityNotFoundException) {
+                    return false
+                } catch (_: Exception) {
+                    // Fall through to BAL-safe path
+                }
+            }
+
+            // 3. Background / Foreground-Service / Overlay launch path with API 34+ BAL options + PendingIntent fallback
             return try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                     val opts = ActivityOptions.makeBasic().apply {
@@ -124,7 +154,7 @@ class PhoneControlManager(private val context: Context) {
                         )
                     }
                     try {
-                        context.startActivity(intent, opts.toBundle())
+                        context.startActivity(launchIntent, opts.toBundle())
                         true
                     } catch (_: android.content.ActivityNotFoundException) {
                         false
@@ -133,7 +163,7 @@ class PhoneControlManager(private val context: Context) {
                             val pi = PendingIntent.getActivity(
                                 context,
                                 (System.currentTimeMillis() and 0x7FFFFFFF).toInt(),
-                                intent,
+                                launchIntent,
                                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                             )
                             pi.send(context, 0, null, null, null, null, opts.toBundle())
@@ -143,7 +173,7 @@ class PhoneControlManager(private val context: Context) {
                         }
                     }
                 } else {
-                    context.startActivity(intent)
+                    context.startActivity(launchIntent)
                     true
                 }
             } catch (_: android.content.ActivityNotFoundException) {
@@ -153,7 +183,7 @@ class PhoneControlManager(private val context: Context) {
                     val pi = PendingIntent.getActivity(
                         context,
                         (System.currentTimeMillis() and 0x7FFFFFFF).toInt(),
-                        intent,
+                        launchIntent,
                         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                     )
                     pi.send()
