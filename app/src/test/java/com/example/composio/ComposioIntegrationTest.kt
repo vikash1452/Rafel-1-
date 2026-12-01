@@ -278,4 +278,19 @@ class ComposioIntegrationTest {
         assertTrue(listDecision.allowed)
         assertNotNull(listDecision.reason)
     }
+
+    @Test
+    fun encryptedComposioKeyLifecycleUpdatesManagerState() {
+        com.example.ai.security.SecureApiKeyStore.clearComposioApiKey(context)
+        val manager = ComposioManager(context)
+        assertFalse(manager.hasSavedDeviceKey())
+
+        assertTrue(manager.saveApiKey("ak_test_device_key_999"))
+        assertTrue(manager.hasSavedDeviceKey())
+        assertTrue(manager.isConfigured())
+        assertEquals("ak_test_device_key_999", ComposioManager.resolveEffectiveApiKey(context))
+
+        manager.clearApiKey()
+        assertFalse(manager.hasSavedDeviceKey())
+    }
 }

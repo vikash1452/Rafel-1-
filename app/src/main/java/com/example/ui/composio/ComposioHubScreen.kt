@@ -22,9 +22,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -60,12 +63,16 @@ private enum class ComposioFilter(val label: String) {
 @Composable
 fun ComposioHubSection() {
     val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
     val manager = remember { ComposioManager.getInstance(context) }
     val state by manager.state.collectAsState()
     val scope = rememberCoroutineScope()
 
     var selectedFilter by remember { mutableStateOf(ComposioFilter.ALL) }
     var searchQuery by remember { mutableStateOf("") }
+    var apiKeyInput by remember { mutableStateOf("") }
+    var showApiKey by remember { mutableStateOf(false) }
+    var isEditingKey by remember { mutableStateOf(false) }
 
     // Initial scan & live sync with Composio
     LaunchedEffect(Unit) {
@@ -189,40 +196,187 @@ fun ComposioHubSection() {
                             modifier = Modifier.weight(1f)
                         )
                         ComposioStatTile(
-                            label = "Connected via Composio",
+                            label = "Connected",
                             value = "$connectedCount",
                             accent = HubGreen,
                             modifier = Modifier.weight(1f)
                         )
                     }
 
-                    if (!state.isApiKeyConfigured) {
-                        Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    if (!state.isApiKeyConfigured || isEditingKey) {
                         Surface(
-                            color = HubOrange.copy(alpha = 0.12f),
+                            color = HubOrange.copy(alpha = 0.10f),
                             border = BorderStroke(1.dp, HubGold.copy(alpha = 0.35f)),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("composio_missing_key_banner")
+                                .testTag("composio_api_key_card")
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Default.Key,
+                                        contentDescription = null,
+                                        tint = HubAmber,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Composio API Key (Encrypted on Device)",
+                                        color = HubAmber,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.5.sp
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "Apni Composio API Key (ak_...) yahan paste karo — phone par encrypted save hogi aur turant sabhi apps connect hone lagenge.",
+                                    color = Color.White.copy(alpha = 0.80f),
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 16.sp
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                OutlinedTextField(
+                                    value = apiKeyInput,
+                                    onValueChange = { apiKeyInput = it },
+                                    placeholder = {
+                                        Text(
+                                            "ak_...",
+                                            color = Color.White.copy(alpha = 0.4f),
+                                            fontSize = 13.sp
+                                        )
+                                    },
+                                    singleLine = true,
+                                    visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                                    trailingIcon = {
+                                        IconButton(onClick = { showApiKey = !showApiKey }) {
+                                            Icon(
+                                                imageVector = if (showApiKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                                contentDescription = if (showApiKey) "Hide key" else "Show key",
+                                                tint = HubAmber
+                                            )
+                                        }
+                                    },
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = HubGold,
+                                        unfocusedBorderColor = Color.White.copy(alpha = 0.22f),
+                                        focusedTextColor = Color.White,
+                                        unfocusedTextColor = Color.White
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("composio_api_key_input")
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            val clip = clipboardManager.getText()?.text?.trim().orEmpty()
+                                            if (clip.isNotBlank()) {
+                                                apiKeyInput = clip
+                                                Toast.makeText(context, "API key pasted", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                Toast.makeText(context, "Clipboard empty hai", Toast.LENGTH_SHORT).show()
+                                            }
+                                        },
+                                        border = BorderStroke(1.dp, HubGold.copy(alpha = 0.55f)),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = HubAmber),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(44.dp)
+                                            .testTag("composio_paste_key_button")
+                                    ) {
+                                        Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Paste", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                                    }
+
+                                    Button(
+                                        onClick = {
+                                            val candidate = apiKeyInput.trim()
+                                            if (candidate.length < 8) {
+                                                Toast.makeText(context, "Valid Composio API key (ak_...) paste karo", Toast.LENGTH_SHORT).show()
+                                                return@Button
+                                            }
+                                            val ok = manager.saveApiKey(candidate)
+                                            if (ok) {
+                                                apiKeyInput = ""
+                                                isEditingKey = false
+                                                scope.launch {
+                                                    val synced = manager.scanAndSync()
+                                                    val msg = if (synced.errorMessage == null) {
+                                                        "Composio key saved & verified!"
+                                                    } else {
+                                                        "Key saved, check connection: ${synced.errorMessage}"
+                                                    }
+                                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                                }
+                                            } else {
+                                                Toast.makeText(context, "Could not save key securely", Toast.LENGTH_SHORT).show()
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = HubGold,
+                                            contentColor = Color.Black
+                                        ),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(44.dp)
+                                            .testTag("composio_save_key_button")
+                                    ) {
+                                        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Save & Verify", fontWeight = FontWeight.Bold, fontSize = 12.5.sp, maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Surface(
+                            color = HubGreen.copy(alpha = 0.08f),
+                            border = BorderStroke(1.dp, HubGreen.copy(alpha = 0.28f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("composio_key_saved_row")
                         ) {
                             Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.Top
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Key,
-                                    contentDescription = null,
-                                    tint = HubAmber,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "Composio connect karne ke liye AI Studio ke Secrets panel me COMPOSIO_API_KEY add karo. Phir yahan se 1-tap me YouTube, WhatsApp, Instagram aur baaki sabhi apps connect ho jayenge.",
-                                    color = Color.White.copy(alpha = 0.85f),
-                                    fontSize = 12.sp,
-                                    lineHeight = 17.sp
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Icon(
+                                        imageVector = Icons.Default.VerifiedUser,
+                                        contentDescription = null,
+                                        tint = HubGreen,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Composio API Key active (Encrypted)",
+                                        color = Color.White.copy(alpha = 0.9f),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { isEditingKey = true },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.testTag("composio_change_key_button")
+                                ) {
+                                    Text("Change", color = HubAmber, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
                     }
@@ -297,9 +451,9 @@ fun ComposioHubSection() {
                             Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (nextToConnect != null) "Connect ${nextToConnect.spec.displayName}" else "All Linked",
+                                text = if (nextToConnect != null) "Connect Next" else "All Linked",
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp,
+                                fontSize = 12.5.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )

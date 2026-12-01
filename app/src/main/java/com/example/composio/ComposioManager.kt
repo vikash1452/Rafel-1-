@@ -40,11 +40,22 @@ data class ComposioHubState(
  */
 class ComposioManager(
     private val context: Context,
-    private val client: ComposioClient = ComposioClient()
+    private val client: ComposioClient = ComposioClient(
+        apiKeyProvider = { resolveEffectiveApiKey(context) }
+    )
 ) {
     companion object {
         private const val PREFS_NAME = "rafel_composio_prefs"
         private const val KEY_USER_ID = "composio_user_id"
+
+        fun resolveEffectiveApiKey(context: Context): String {
+            val stored = com.example.ai.security.SecureApiKeyStore.getComposioApiKey(context).trim()
+            if (stored.isNotBlank() && stored != ComposioClient.PLACEHOLDER_API_KEY) {
+                return stored
+            }
+            val builtIn = com.example.BuildConfig.COMPOSIO_API_KEY.trim()
+            return if (builtIn != ComposioClient.PLACEHOLDER_API_KEY) builtIn else ""
+        }
 
         @Volatile
         private var instance: ComposioManager? = null
@@ -78,6 +89,32 @@ class ComposioManager(
     }
 
     fun isConfigured(): Boolean = client.isApiKeyConfigured()
+
+    fun hasSavedDeviceKey(): Boolean {
+        return com.example.ai.security.SecureApiKeyStore.getComposioApiKey(context).isNotBlank()
+    }
+
+    fun saveApiKey(rawKey: String): Boolean {
+        val clean = rawKey.trim()
+        if (clean.isBlank()) return false
+        val saved = com.example.ai.security.SecureApiKeyStore.saveComposioApiKey(context, clean)
+        if (saved) {
+            _state.value = _state.value.copy(
+                isApiKeyConfigured = client.isApiKeyConfigured(),
+                errorMessage = null
+            )
+        }
+        return saved
+    }
+
+    fun clearApiKey() {
+        com.example.ai.security.SecureApiKeyStore.clearComposioApiKey(context)
+        _state.value = _state.value.copy(
+            isApiKeyConfigured = client.isApiKeyConfigured(),
+            statusMessage = null,
+            errorMessage = null
+        )
+    }
 
     /**
      * Scans installed mobile apps and syncs active/pending connections from Composio v3.

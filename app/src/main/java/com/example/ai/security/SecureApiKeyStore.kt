@@ -27,6 +27,7 @@ object SecureApiKeyStore {
 
     private const val ENCRYPTED_PREFS_NAME = "rafel_encrypted_api_prefs"
     private const val KEY_GEMINI_API_KEY = "gemini_api_key"
+    private const val KEY_COMPOSIO_API_KEY = "composio_api_key"
     private const val REENTRY_MESSAGE = "Secure storage reset ho gaya — kripya Gemini API key dobara daalo."
 
     private val LEGACY_PREF_FILES = listOf("RafelPrefs", "rafel_settings", "ZoyaPrefs")
@@ -184,6 +185,66 @@ object SecureApiKeyStore {
         val appContext = context.applicationContext
         clearLegacyPlaintextKeys(appContext)
         removeFromSecureStorage(appContext)
+    }
+
+    fun getComposioApiKey(context: Context): String {
+        val appContext = context.applicationContext
+        val encPrefs = getEncryptedPrefsOrNull(appContext)
+        return if (encPrefs != null) {
+            try {
+                encPrefs.getString(KEY_COMPOSIO_API_KEY, null)?.trim().orEmpty()
+            } catch (_: Throwable) {
+                cachedEncryptedPrefs = null
+                ""
+            }
+        } else if (isRobolectricEnvironment()) {
+            jvmFallbackMemoryStore[KEY_COMPOSIO_API_KEY].orEmpty()
+        } else {
+            ""
+        }
+    }
+
+    fun saveComposioApiKey(context: Context, apiKey: String): Boolean {
+        val appContext = context.applicationContext
+        val trimmed = apiKey.trim()
+        if (trimmed.isBlank()) {
+            return clearComposioApiKey(appContext)
+        }
+        val encPrefs = getEncryptedPrefsOrNull(appContext)
+        return if (encPrefs != null) {
+            try {
+                val committed = encPrefs.edit()
+                    .putString(KEY_COMPOSIO_API_KEY, trimmed)
+                    .commit()
+                committed && encPrefs.getString(KEY_COMPOSIO_API_KEY, null)?.trim() == trimmed
+            } catch (_: Throwable) {
+                cachedEncryptedPrefs = null
+                false
+            }
+        } else if (isRobolectricEnvironment()) {
+            jvmFallbackMemoryStore[KEY_COMPOSIO_API_KEY] = trimmed
+            true
+        } else {
+            false
+        }
+    }
+
+    fun clearComposioApiKey(context: Context): Boolean {
+        val appContext = context.applicationContext
+        val encPrefs = getEncryptedPrefsOrNull(appContext)
+        return if (encPrefs != null) {
+            try {
+                encPrefs.edit().remove(KEY_COMPOSIO_API_KEY).commit()
+            } catch (_: Throwable) {
+                cachedEncryptedPrefs = null
+                false
+            }
+        } else if (isRobolectricEnvironment()) {
+            jvmFallbackMemoryStore.remove(KEY_COMPOSIO_API_KEY)
+            true
+        } else {
+            false
+        }
     }
 
     private fun clearLegacyPlaintextKeys(appContext: Context) {
