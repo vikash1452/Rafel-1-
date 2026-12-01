@@ -976,6 +976,41 @@ class LiveSessionManager(
                     }
                 }
             })
+            add(buildJsonObject {
+                put("name", "connectAppViaComposio")
+                put("description", "Connect a mobile app (e.g. YouTube, WhatsApp, Instagram, Gmail, Google Calendar, Spotify, Telegram, Slack, Notion, GitHub, or 'all' for next installed app) to Rafel via Composio OAuth Connect Link.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("appName") {
+                            put("type", "STRING")
+                            put("description", "App name or toolkit slug such as youtube, whatsapp, instagram, gmail, spotify, or 'all'")
+                        }
+                    }
+                    putJsonArray("required") { add("appName") }
+                }
+            })
+            add(buildJsonObject {
+                put("name", "listConnectedComposioApps")
+                put("description", "Scan supported apps installed on the user's phone and list which apps are currently connected via Composio.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {}
+                }
+            })
+            add(buildJsonObject {
+                put("name", "executeComposioAction")
+                put("description", "Execute an action on an app that is already connected via Composio (e.g. YouTube, WhatsApp, Instagram, Gmail, Calendar, Drive, Spotify, Notion, GitHub).")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("appName") { put("type", "STRING") }
+                        putJsonObject("toolSlug") { put("type", "STRING") }
+                        putJsonObject("argumentsJson") { put("type", "STRING") }
+                    }
+                    putJsonArray("required") { add("appName"); add("toolSlug") }
+                }
+            })
         }
     }
 
@@ -1327,7 +1362,8 @@ class LiveSessionManager(
             com.example.voice.VoiceBehaviorSettings.VOICE_DELIVERY_DIRECTIVE + "\n\n" + """
 PHONE TOOLS (SILENT & NATURAL):
 - Default to normal conversation. Greetings or casual talk ("Hello", "Hi", "Hey Rafel", "Hello Rahul", "Kya haal hai") NEVER call any tool—"Hello" never means "Call".
-- Only call tools on an explicit action verb: `searchAndCallContact` (call/phone lagao), `openApp` (open/kholo), `searchYouTube` (YouTube par video/song search karo), `sendWhatsAppMessage` (WhatsApp bhejo), `composeMessage` (Instagram/Telegram/Messenger/Signal/SMS draft), `readRecentMessages`, `explainMessage`, `sendSms`, `describeScreen`, `setAlarm`, `setTimer`, `toggleDeviceSetting`, `controlMedia`, `getDeviceStatus`, `saveNote`, `getNotes`, `setReminder`, `readScreenText`, `accessibilityGesture`, `getRecentCalls`, `startCameraVision`, `stopCameraVision`, `captureCameraSnapshot`, `announceIncomingCall`, `handleIncomingCallAction`, `setDrivingMode`, `runRoutine`, `getDailyBriefing`, `deepLinkAction`, `readClipboard`, `writeClipboard`, `logExpense`, `getExpenseSummary`, `saveUserRule`, `listUserRules`, `deleteUserRule`, `runMacro`, `scanQrBarcode`, `flipCamera`, `playMusicVibe`, `showWhiteboard`, `scheduleDailyTask`, `openInBrowser`, `configureAutoReply`, `summarizeGroupMessages`, `triggerSos` (ONLY on explicit emergency SOS command).
+- Only call tools on an explicit action verb: `searchAndCallContact` (call/phone lagao), `openApp` (open/kholo), `searchYouTube` (YouTube par video/song search karo), `sendWhatsAppMessage` (WhatsApp bhejo), `composeMessage` (Instagram/Telegram/Messenger/Signal/SMS draft), `readRecentMessages`, `explainMessage`, `sendSms`, `describeScreen`, `setAlarm`, `setTimer`, `toggleDeviceSetting`, `controlMedia`, `getDeviceStatus`, `saveNote`, `getNotes`, `setReminder`, `readScreenText`, `accessibilityGesture`, `getRecentCalls`, `startCameraVision`, `stopCameraVision`, `captureCameraSnapshot`, `announceIncomingCall`, `handleIncomingCallAction`, `setDrivingMode`, `runRoutine`, `getDailyBriefing`, `deepLinkAction`, `readClipboard`, `writeClipboard`, `logExpense`, `getExpenseSummary`, `saveUserRule`, `listUserRules`, `deleteUserRule`, `runMacro`, `scanQrBarcode`, `flipCamera`, `playMusicVibe`, `showWhiteboard`, `scheduleDailyTask`, `openInBrowser`, `configureAutoReply`, `summarizeGroupMessages`, `connectAppViaComposio` (mobile apps ko Composio se connect karo), `listConnectedComposioApps` (connected apps list karo), `executeComposioAction` (Composio connected app par action chalao), `triggerSos` (ONLY on explicit emergency SOS command).
+- Composio Connected Apps rule: When the user asks to connect/link apps like YouTube, WhatsApp, Instagram, Gmail, Spotify, or all mobile apps via Composio, ALWAYS call `connectAppViaComposio(appName=...)`; when they ask which apps are connected, call `listConnectedComposioApps()`.
 - App open rule: Whenever the user asks to open/kholo/launch/chalao any app (e.g. "WhatsApp खोलो", "Open WhatsApp", "व्हाट्सऐप खोल दो", "Instagram kholo", "Settings kholo"), ALWAYS call `openApp(appName=...)` immediately — NEVER verbally claim you opened the app without calling `openApp`.
 - YouTube rule: Whenever the user asks to search, play, show, or find a video/song on YouTube (e.g. "YouTube par Arijit Singh dikhao", "YouTube par DJ song search karo", "play lofi on YouTube"), ALWAYS call `searchYouTube(query)`—NEVER call `googleSearch` or plain `openApp("YouTube")`.
 - Follow-up context: When user says "usi ko" / "usko" / "him" / "her" / "them" right after checking recent calls or messaging/calling someone, use that contact name (or pass the pronoun so the phone controller resolves it).
@@ -2103,6 +2139,13 @@ PHONE TOOLS (SILENT & NATURAL):
             com.example.tools.AssistantIntent.OPEN_IN_BROWSER -> {
                 val urlOrQuery = intentResult.target?.takeIf { it.isNotBlank() } ?: return null
                 "openInBrowser" to buildJsonObject { put("urlOrQuery", urlOrQuery) }
+            }
+            com.example.tools.AssistantIntent.CONNECT_COMPOSIO_APP -> {
+                val appName = intentResult.target?.takeIf { it.isNotBlank() } ?: "all"
+                "connectAppViaComposio" to buildJsonObject { put("appName", appName) }
+            }
+            com.example.tools.AssistantIntent.LIST_COMPOSIO_APPS -> {
+                "listConnectedComposioApps" to buildJsonObject {}
             }
             else -> null
         }

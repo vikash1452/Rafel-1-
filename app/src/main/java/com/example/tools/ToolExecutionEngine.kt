@@ -27,6 +27,7 @@ class ToolExecutionEngine(private val context: Context) {
     val userRuleManager = com.example.memory.UserRuleManager.getInstance(context)
     val macroEngine = MacroEngine(context)
     val musicVibesManager = MusicVibesManager(context)
+    val composioManager = com.example.composio.ComposioManager.getInstance(context)
     private val activityHistory = com.example.memory.ActivityHistoryManager.getInstance(context)
 
     suspend fun execute(
@@ -457,6 +458,22 @@ class ToolExecutionEngine(private val context: Context) {
                 "triggerSos" -> {
                     val customNote = args["customNote"]?.jsonPrimitive?.content
                     com.example.security.SosManager.triggerSos(context, customNote)
+                }
+                "connectAppViaComposio" -> {
+                    val appName = args["appName"]?.jsonPrimitive?.content?.trim()
+                        ?: gateDecision.target
+                        ?: "all"
+                    composioManager.connectApp(appName)
+                }
+                "listConnectedComposioApps" -> {
+                    composioManager.getStatusSummary()
+                }
+                "executeComposioAction" -> {
+                    val appName = args["appName"]?.jsonPrimitive?.content?.trim()
+                        ?: return@withContext "Error: Missing appName for Composio action."
+                    val toolSlug = args["toolSlug"]?.jsonPrimitive?.content?.trim().orEmpty()
+                    val argumentsJson = args["argumentsJson"]?.jsonPrimitive?.content
+                    composioManager.executeAction(appName, toolSlug, argumentsJson)
                 }
                 else -> "Error: Tool $name not found."
             }

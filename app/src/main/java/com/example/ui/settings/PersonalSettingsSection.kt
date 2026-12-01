@@ -25,7 +25,8 @@ import com.example.voice.VoiceConfig
 @Composable
 internal fun PersonalSettingsSection(
     geminiKey: String,
-    onOpenApiKeyDialog: () -> Unit
+    onOpenApiKeyDialog: () -> Unit,
+    onOpenComposioHub: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var userName by remember { mutableStateOf(VoiceConfig.getUserName(context)) }
@@ -149,6 +150,20 @@ internal fun PersonalSettingsSection(
                     badgeText = if (geminiKey.isNotBlank()) "SAVED" else "ADD KEY",
                     isBadgePositive = geminiKey.isNotBlank(),
                     onClick = onOpenApiKeyDialog
+                )
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.08f), modifier = Modifier.padding(vertical = 8.dp))
+
+                val composioManager = remember { com.example.composio.ComposioManager.getInstance(context) }
+                val composioState by composioManager.state.collectAsState()
+                SettingsRowWithIcon(
+                    icon = Icons.Default.Hub,
+                    title = "Composio Connected Apps",
+                    subtitle = "Scan phone & link YouTube, WhatsApp, Instagram, Gmail & more",
+                    badgeText = if (composioState.connectedApps.isNotEmpty()) "${composioState.connectedApps.size} ACTIVE" else "OPEN HUB",
+                    isBadgePositive = composioState.connectedApps.isNotEmpty(),
+                    onClick = onOpenComposioHub,
+                    modifier = Modifier.testTag("personal_composio_hub_row")
                 )
 
                 HorizontalDivider(color = Color.White.copy(alpha = 0.08f), modifier = Modifier.padding(vertical = 8.dp))

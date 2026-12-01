@@ -59,6 +59,19 @@
         <package android:name="in.amazon.mShop.android.shopping" />
         <package android:name="com.amazon.mShop.android.shopping" />
         <package android:name="com.flipkart.android" />
+        <package android:name="com.google.android.calendar" />
+        <package android:name="com.google.android.apps.docs" />
+        <package android:name="com.google.android.apps.docs.editors.sheets" />
+        <package android:name="com.google.android.apps.docs.editors.docs" />
+        <package android:name="com.Slack" />
+        <package android:name="notion.id" />
+        <package android:name="com.github.android" />
+        <package android:name="com.twitter.android" />
+        <package android:name="com.linkedin.android" />
+        <package android:name="com.reddit.frontpage" />
+        <package android:name="com.discord" />
+        <package android:name="com.dropbox.android" />
+        <package android:name="com.trello" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />

@@ -98,7 +98,8 @@ object ToolSafetyGate {
                 "readClipboard", "writeClipboard", "logExpense", "getExpenseSummary",
                 "saveUserRule", "listUserRules", "deleteUserRule", "runMacro",
                 "scanQrBarcode", "flipCamera", "playMusicVibe", "showWhiteboard",
-                "scheduleDailyTask", "openInBrowser", "configureAutoReply", "summarizeGroupMessages"
+                "scheduleDailyTask", "openInBrowser", "configureAutoReply", "summarizeGroupMessages",
+                "connectAppViaComposio", "listConnectedComposioApps", "executeComposioAction"
             )
             val callingTools = listOf("searchAndCallContact", "sendSms", "sendWhatsAppMessage", "composeMessage", "sendGmail")
             if (isDirectOrLiveAudioTurn && (toolName in nonDestructiveTools || toolName in callingTools)) {
@@ -1502,6 +1503,55 @@ object ToolSafetyGate {
                     requestedTool = toolName, explicitAction = isAllowed, target = "emergency_sos",
                     confidence = if (isAllowed) 0.99f else 0.05f, allowed = isAllowed,
                     reason = if (isAllowed) "Explicit Emergency SOS trigger verified." else "Denied: Emergency SOS requires an explicit emergency SOS command."
+                )
+            }
+
+            "connectAppViaComposio" -> {
+                val appTarget = args["appName"]?.jsonPrimitive?.content?.trim()
+                    ?: semanticResult.target
+                    ?: "all"
+                val hasExplicitConnectCue = listOf(
+                    "composio", "compogio", "connect", "canet", "link", "jod", "कनेक्ट", "लिंक", "जोड़", "कंपोजियो"
+                ).any { lowerTranscript.contains(it) }
+                val isAllowed = matchingIntent(AssistantIntent.CONNECT_COMPOSIO_APP) != null ||
+                    (hasExplicitConnectCue && semanticResult.intent != AssistantIntent.GREETING)
+                ToolDecisionResult(
+                    userTurnId, rawTranscript, toolCallId,
+                    userIntent = if (isAllowed) "CONNECT_COMPOSIO_APP" else semanticResult.intent.name,
+                    requestedTool = toolName, explicitAction = isAllowed, target = appTarget,
+                    confidence = if (isAllowed) 0.97f else 0.15f, allowed = isAllowed,
+                    reason = if (isAllowed) "Composio app connection request verified." else "Denied: Requires explicit app connect/link command."
+                )
+            }
+
+            "listConnectedComposioApps" -> {
+                val hasCue = listOf(
+                    "composio", "compogio", "connected app", "linked app", "कनेक्टेड", "कंपोजियो"
+                ).any { lowerTranscript.contains(it) }
+                val isAllowed = matchingIntent(AssistantIntent.LIST_COMPOSIO_APPS) != null ||
+                    (hasCue && semanticResult.intent != AssistantIntent.GREETING)
+                ToolDecisionResult(
+                    userTurnId, rawTranscript, toolCallId,
+                    userIntent = if (isAllowed) "LIST_COMPOSIO_APPS" else semanticResult.intent.name,
+                    requestedTool = toolName, explicitAction = isAllowed, target = "composio_status",
+                    confidence = if (isAllowed) 0.96f else 0.15f, allowed = isAllowed,
+                    reason = if (isAllowed) "Composio status request verified." else "Denied: Requires explicit connected-apps status query."
+                )
+            }
+
+            "executeComposioAction" -> {
+                val appTarget = args["appName"]?.jsonPrimitive?.content?.trim().orEmpty()
+                val toolSlug = args["toolSlug"]?.jsonPrimitive?.content?.trim().orEmpty()
+                val isNonCasual = semanticResult.intent != AssistantIntent.GREETING &&
+                    rawTranscript.trim().length >= 4
+                val isAllowed = appTarget.isNotBlank() && toolSlug.isNotBlank() &&
+                    (matchingIntent(AssistantIntent.EXECUTE_COMPOSIO_ACTION) != null || isNonCasual)
+                ToolDecisionResult(
+                    userTurnId, rawTranscript, toolCallId,
+                    userIntent = if (isAllowed) "EXECUTE_COMPOSIO_ACTION" else semanticResult.intent.name,
+                    requestedTool = toolName, explicitAction = isAllowed, target = "$appTarget:$toolSlug",
+                    confidence = if (isAllowed) 0.94f else 0.15f, allowed = isAllowed,
+                    reason = if (isAllowed) "Composio connected-app action verified." else "Denied: Missing target app/tool or non-actionable utterance."
                 )
             }
 

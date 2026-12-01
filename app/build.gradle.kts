@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
@@ -18,6 +20,19 @@ android {
     versionName = "1.0.2"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    val envProps = Properties()
+    val envFile = rootProject.file(".env")
+    if (envFile.exists()) {
+      envFile.inputStream().use { stream -> envProps.load(stream) }
+    }
+    val rawComposioKey = (envProps.getProperty("COMPOSIO_API_KEY")
+      ?: System.getenv("COMPOSIO_API_KEY")
+      ?: "").trim()
+    val escapedComposioKey = rawComposioKey
+      .replace("\\", "\\\\")
+      .replace("\"", "\\\"")
+    buildConfigField("String", "COMPOSIO_API_KEY", "\"$escapedComposioKey\"")
   }
 
   signingConfigs {

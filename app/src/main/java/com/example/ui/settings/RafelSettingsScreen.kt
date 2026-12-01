@@ -41,6 +41,7 @@ private enum class SettingsHubRoute(val title: String) {
     MEMORY_DATA("Memory & Data"),
     SYSTEM_SECURITY("System & Security"),
     PERSONAL("Personal"),
+    COMPOSIO_HUB("Connected Apps (Composio)"),
     PRIVACY("Privacy & Security"),
     EDGE_LIGHTING("Edge Lighting")
 }
@@ -242,6 +243,20 @@ fun RafelSettingsScreen(
                             )
                         }
 
+                        // 6. Connected Apps (Composio)
+                        item {
+                            val composioState by remember { com.example.composio.ComposioManager.getInstance(context).state }.collectAsState()
+                            val connectedCount = composioState.connectedApps.size
+                            SettingsHubCategoryCard(
+                                icon = Icons.Default.Hub,
+                                title = "Connected Apps (Composio)",
+                                subtitle = "Connect YouTube, WhatsApp, Instagram, Gmail & all installed mobile apps via Composio",
+                                badgeText = if (connectedCount > 0) "$connectedCount LINKED" else "CONNECT",
+                                onClick = { currentRoute = SettingsHubRoute.COMPOSIO_HUB },
+                                testTag = "settings_hub_composio"
+                            )
+                        }
+
                         // Quick App Utilities
                         item {
                             Spacer(modifier = Modifier.height(6.dp))
@@ -329,8 +344,13 @@ fun RafelSettingsScreen(
                 SettingsHubRoute.PERSONAL -> {
                     PersonalSettingsSection(
                         geminiKey = geminiKey,
-                        onOpenApiKeyDialog = { showApiKeyDialog = true }
+                        onOpenApiKeyDialog = { showApiKeyDialog = true },
+                        onOpenComposioHub = { currentRoute = SettingsHubRoute.COMPOSIO_HUB }
                     )
+                }
+
+                SettingsHubRoute.COMPOSIO_HUB -> {
+                    com.example.ui.composio.ComposioHubSection()
                 }
 
                 SettingsHubRoute.PRIVACY -> {

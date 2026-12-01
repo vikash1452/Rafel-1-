@@ -61,6 +61,9 @@ enum class AssistantIntent {
     CONFIGURE_AUTO_REPLY,
     SUMMARIZE_GROUP_MESSAGES,
     TRIGGER_SOS,
+    CONNECT_COMPOSIO_APP,
+    LIST_COMPOSIO_APPS,
+    EXECUTE_COMPOSIO_ACTION,
     UNKNOWN
 }
 
@@ -122,10 +125,12 @@ object AssistantIntentRouter {
         "camera", "briefing", "schedule", "routine", "driving", "clipboard", "kharch", "expense",
         "amazon", "flipkart", "spotify", "rule", "macro", "qr", "barcode", "whiteboard", "vibe",
         "browser", "auto reply", "autoreply", "group", "sos", "emergency",
+        "composio", "compogio", "connect", "canet", "link",
         "कॉल", "फोन", "फ़ोन", "डायल", "व्हाट्सएप", "व्हाट्सऐप", "खोलो", "सर्च", "भेजो", "लिखो", "चलाओ", "लगाओ",
         "अलार्म", "टाइमर", "रिमाइंडर", "नोट", "नोट्स", "ब्लूटूथ", "वाईफाई", "साइलेंट", "बैटरी", "स्टोरेज", "स्क्रॉल",
         "कैमरा", "ब्रीफिंग", "शेड्यूल", "क्लिपबोर्ड", "खर्च", "हिसाब", "ड्राइविंग",
-        "नियम", "रूल", "मैक्रो", "क्यूआर", "व्हाइटबोर्ड", "ब्राउज़र", "ऑटो रिप्लाई", "ग्रुप", "एसओएस", "इमरजेंसी"
+        "नियम", "रूल", "मैक्रो", "क्यूआर", "व्हाइटबोर्ड", "ब्राउज़र", "ऑटो रिप्लाई", "ग्रुप", "एसओएस", "इमरजेंसी",
+        "कनेक्ट", "कंपोजियो", "कम्पोजियो"
     )
 
     private val CONVERSATIONAL_PREFIXES = listOf(
@@ -265,6 +270,7 @@ object AssistantIntentRouter {
         matchMacroExecution(commandClean)?.let { return it }
         matchAutoReplyAndGroupDigest(commandClean, raw)?.let { return it }
         matchDailyScheduledTask(commandClean, raw)?.let { return it }
+        matchComposioCommand(commandClean, raw)?.let { return it }
         matchInAppBrowser(commandClean, raw)?.let { return it }
 
         // 5. Screen Sharing, Camera Vision & Accessibility Screen Reading/Gestures
@@ -2382,6 +2388,94 @@ object AssistantIntentRouter {
                 reason = "Explicit In-App Mini Browser open request"
             )
         }
+        return null
+    }
+
+    private fun matchComposioCommand(clean: String, raw: String): SemanticIntentResult? {
+        // Never hijack hardware connectivity toggles like "wifi connect" or "bluetooth connect"
+        val hardwareToggleWords = listOf("wifi", "wi fi", "bluetooth", "hotspot", "data", "internet", "वाईफाई", "ब्लूटूथ", "हॉटस्पॉट")
+        val mentionsComposio = listOf("composio", "compogio", "compozio", "कंपोजियो", "कम्पोजियो", "कंपोगियो")
+            .any { clean.contains(it) }
+        if (!mentionsComposio && hardwareToggleWords.any { clean.contains(it) }) {
+            return null
+        }
+
+        val listKeywords = listOf(
+            "connected apps", "linked apps", "composio apps", "composio status", "compogio status",
+            "kon kon se app connect", "kaun se app connect", "kaun se apps connect",
+            "kya kya connect hai", "कौन से ऐप कनेक्ट", "कनेक्टेड ऐप", "कनेक्टेड ऐप्स"
+        )
+        val hasListVerb = listOf("list", "show", "dikhao", "batao", "status", "check", "दिखाओ", "बताओ")
+            .any { clean.contains(it) }
+        if (listKeywords.any { clean.contains(it) } || (mentionsComposio && hasListVerb && !listOf("connect ", "link ", "jod", "कनेक्ट ").any { clean.contains(it) })) {
+            return SemanticIntentResult(
+                intent = AssistantIntent.LIST_COMPOSIO_APPS,
+                explicitAction = true,
+                target = "composio_status",
+                secondaryData = null,
+                confidence = 0.97f,
+                reason = "Explicit Composio connected apps list/status request"
+            )
+        }
+
+        val hasConnectVerb = listOf(
+            "connect", "canet", "cannect", "link", "integrate", "jod", "jodo",
+            "कनेक्ट", "लिंक", "जोड़ो", "जोड़"
+        ).any { clean.contains(it) }
+
+        if (!hasConnectVerb) return null
+
+        val allAppsMarkers = listOf(
+            "all apps", "sabhi app", "sabhi apps", "sab app", "sab apps", "saare app", "saare apps",
+            "sabhi ko", "jitne bhi app", "mobile ke app", "mobile me jitne", "सभी ऐप", "सारे ऐप", "सब ऐप"
+        )
+        val wantsAll = allAppsMarkers.any { clean.contains(it) }
+
+        // Detect specific app mentioned from the Composio catalog (English, Hinglish, or Devanagari)
+        val matchedSpec = com.example.composio.ComposioAppCatalog.TOOLKITS.firstOrNull { spec ->
+            spec.aliases.any { alias ->
+                val a = alias.lowercase(Locale.ROOT)
+                if (a.length <= 2) {
+                    Regex("(^|\\s)${Regex.escape(a)}($|\\s)").containsMatchIn(clean)
+                } else {
+                    clean.contains(a) || raw.lowercase(Locale.ROOT).contains(a)
+                }
+            }
+        }
+
+        if (wantsAll && (mentionsComposio || clean.contains("app") || clean.contains("ऐप"))) {
+            return SemanticIntentResult(
+                intent = AssistantIntent.CONNECT_COMPOSIO_APP,
+                explicitAction = true,
+                target = "all",
+                secondaryData = null,
+                confidence = 0.97f,
+                reason = "Explicit Composio connect-all installed apps command"
+            )
+        }
+
+        if (matchedSpec != null) {
+            return SemanticIntentResult(
+                intent = AssistantIntent.CONNECT_COMPOSIO_APP,
+                explicitAction = true,
+                target = matchedSpec.slug,
+                secondaryData = matchedSpec.displayName,
+                confidence = 0.98f,
+                reason = "Explicit Composio connect command for ${matchedSpec.displayName}"
+            )
+        }
+
+        if (mentionsComposio) {
+            return SemanticIntentResult(
+                intent = AssistantIntent.CONNECT_COMPOSIO_APP,
+                explicitAction = true,
+                target = "all",
+                secondaryData = null,
+                confidence = 0.95f,
+                reason = "Explicit Composio connection command"
+            )
+        }
+
         return null
     }
 }

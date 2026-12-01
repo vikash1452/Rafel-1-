@@ -796,7 +796,10 @@ class RafelConversationManager private constructor(private val appContext: Conte
             AssistantIntent.OPEN_IN_BROWSER,
             AssistantIntent.CONFIGURE_AUTO_REPLY,
             AssistantIntent.SUMMARIZE_GROUP_MESSAGES,
-            AssistantIntent.TRIGGER_SOS -> true
+            AssistantIntent.TRIGGER_SOS,
+            AssistantIntent.CONNECT_COMPOSIO_APP,
+            AssistantIntent.LIST_COMPOSIO_APPS,
+            AssistantIntent.EXECUTE_COMPOSIO_ACTION -> true
             else -> false
         }
     }
@@ -1130,6 +1133,25 @@ class RafelConversationManager private constructor(private val appContext: Conte
             AssistantIntent.TRIGGER_SOS -> {
                 Pair("triggerSos", buildJsonObject {})
             }
+            AssistantIntent.CONNECT_COMPOSIO_APP -> {
+                val appName = intentResult.target?.ifBlank { "all" } ?: "all"
+                Pair("connectAppViaComposio", buildJsonObject { put("appName", appName) })
+            }
+            AssistantIntent.LIST_COMPOSIO_APPS -> {
+                Pair("listConnectedComposioApps", buildJsonObject {})
+            }
+            AssistantIntent.EXECUTE_COMPOSIO_ACTION -> {
+                val appName = intentResult.target ?: return null
+                val sec = intentResult.secondaryData.orEmpty()
+                val parts = sec.split(":::", limit = 2)
+                val toolSlug = parts.getOrNull(0).orEmpty()
+                val argsJson = parts.getOrNull(1)
+                Pair("executeComposioAction", buildJsonObject {
+                    put("appName", appName)
+                    put("toolSlug", toolSlug)
+                    if (!argsJson.isNullOrBlank()) put("argumentsJson", argsJson)
+                })
+            }
             else -> null
         }
     }
@@ -1210,7 +1232,10 @@ class RafelConversationManager private constructor(private val appContext: Conte
             AssistantIntent.OPEN_IN_BROWSER,
             AssistantIntent.CONFIGURE_AUTO_REPLY,
             AssistantIntent.SUMMARIZE_GROUP_MESSAGES,
-            AssistantIntent.TRIGGER_SOS -> execResult.removePrefix("SUCCESS: ")
+            AssistantIntent.TRIGGER_SOS,
+            AssistantIntent.CONNECT_COMPOSIO_APP,
+            AssistantIntent.LIST_COMPOSIO_APPS,
+            AssistantIntent.EXECUTE_COMPOSIO_ACTION -> execResult.removePrefix("SUCCESS: ")
             AssistantIntent.READ_CLIPBOARD -> execResult
                 .removePrefix("CLIPBOARD_TEXT: ")
                 .removePrefix("CLIPBOARD_EMPTY: ")
