@@ -125,6 +125,12 @@ class ComposioIntegrationTest {
                 req.method == "GET" && req.url.encodedPath.endsWith("/auth_configs") -> """
                     {"items":[]}
                 """.trimIndent()
+                req.method == "POST" && req.url.encodedPath.endsWith("/tool_router/session") -> """
+                    {"session_id":"trs_test_1"}
+                """.trimIndent()
+                req.method == "POST" && req.url.encodedPath.endsWith("/tool_router/session/trs_test_1/link") -> """
+                    {"redirect_url":"https://connect.composio.dev/link/lk_ig_99","connected_account_id":"ca_ig_pending","expires_at":"2026-12-01T00:00:00Z"}
+                """.trimIndent()
                 req.method == "POST" && req.url.encodedPath.endsWith("/auth_configs") -> """
                     {"auth_config":{"id":"ac_ig_new"}}
                 """.trimIndent()
@@ -181,10 +187,50 @@ class ComposioIntegrationTest {
         assertTrue(disconnected)
 
         assertTrue(capturedCalls.any { it.startsWith("GET /api/v3/connected_accounts") })
-        assertTrue(capturedCalls.any { it.startsWith("POST /api/v3/auth_configs") })
-        assertTrue(capturedCalls.any { it.startsWith("POST /api/v3/connected_accounts/link") })
+        assertTrue(capturedCalls.any { it.startsWith("POST /api/v3/tool_router/session") })
+        assertTrue(capturedCalls.any { it.startsWith("POST /api/v3/tool_router/session/trs_test_1/link") })
         assertTrue(capturedCalls.any { it.startsWith("POST /api/v3/tools/execute/YOUTUBE_SEARCH_YOU_TUBE") })
         assertTrue(capturedCalls.any { it.startsWith("DELETE /api/v3/connected_accounts/ca_yt_1") })
+    }
+
+    @Test
+    fun scopedReadOnlyAuthConfigKeyUsesToolRouterSessionWithoutCallingPostAuthConfigs() = runBlocking {
+        var postAuthConfigsCalled = false
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            if (req.method == "POST" && req.url.encodedPath.endsWith("/auth_configs")) {
+                postAuthConfigsCalled = true
+                return@Interceptor Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(403)
+                    .message("Forbidden")
+                    .body("""{"error":{"slug":"APIKey_InsufficientPermissions"}}""".toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            val body = when {
+                req.method == "GET" && req.url.encodedPath.endsWith("/auth_configs") -> """{"items":[]}"""
+                req.method == "POST" && req.url.encodedPath.endsWith("/tool_router/session") -> """{"session_id":"trs_scoped_99"}"""
+                req.method == "POST" && req.url.encodedPath.endsWith("/tool_router/session/trs_scoped_99/link") ->
+                    """{"redirect_url":"https://connect.composio.dev/link/lk_yt_scoped","connected_account_id":"ca_yt_2"}"""
+                else -> "{}"
+            }
+            Response.Builder()
+                .request(req)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(body.toResponseBody("application/json".toMediaType()))
+                .build()
+        }
+
+        val client = ComposioClient(
+            apiKeyProvider = { "scoped-readonly-key" },
+            httpClient = OkHttpClient.Builder().addInterceptor(interceptor).build()
+        )
+        val link = client.createConnectLink("youtube", "user_1").getOrThrow()
+        assertEquals("https://connect.composio.dev/link/lk_yt_scoped", link.redirectUrl)
+        assertFalse("Should not need POST /auth_configs when Tool Router Session link succeeds", postAuthConfigsCalled)
     }
 
     @Test

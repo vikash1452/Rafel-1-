@@ -368,7 +368,7 @@ class RafelAccessibilityService : AccessibilityService() {
         suspend fun autoSendWhatsAppDraft(
             targetPackage: String,
             expectedDraft: String,
-            timeoutMs: Long = 3200L
+            timeoutMs: Long = 4500L
         ): WhatsAppAutoSendResult {
             val inst = instance ?: return WhatsAppAutoSendResult(
                 status = WhatsAppAutoSendStatus.ACCESSIBILITY_OFF,
@@ -388,7 +388,7 @@ class RafelAccessibilityService : AccessibilityService() {
                     val entryNode = findWhatsAppEntryNode(root, targetPackage)
                     if (hasDraftInEntryNode(entryNode, expectedDraft)) {
                         val sendButton = findWhatsAppSendButtonNode(root, targetPackage)
-                        if (sendButton != null && sendButton.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        if (sendButton != null && clickNodeOrBoundsGesture(inst, sendButton)) {
                             // Verify message box cleared before reporting success
                             repeat(6) {
                                 kotlinx.coroutines.delay(180L)
@@ -451,10 +451,19 @@ class RafelAccessibilityService : AccessibilityService() {
                 )
             }
 
-            // 2. Tap Search button/bar
-            val searchNode = findWhatsAppSearchNode(waRoot, targetPackage)
+            // 2. Tap Search button/bar (if inside an old chat without search icon, press Back once and retry)
+            var searchNode = findWhatsAppSearchNode(waRoot, targetPackage)
+            if (searchNode == null) {
+                inst.performGlobalAction(GLOBAL_ACTION_BACK)
+                kotlinx.coroutines.delay(500L)
+                val backRoot = inst.rootInActiveWindow
+                if (backRoot != null && isWhatsAppPackage(backRoot.packageName)) {
+                    waRoot = backRoot
+                    searchNode = findWhatsAppSearchNode(waRoot, targetPackage)
+                }
+            }
             if (searchNode != null) {
-                searchNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                clickNodeOrBoundsGesture(inst, searchNode)
                 kotlinx.coroutines.delay(450L)
             }
 
@@ -469,15 +478,27 @@ class RafelAccessibilityService : AccessibilityService() {
                     detail = "Could not locate WhatsApp search input."
                 )
             }
+            if (!searchInput.isFocused) {
+                searchInput.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                searchInput.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                kotlinx.coroutines.delay(120L)
+            }
             val searchArgs = android.os.Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, contactName)
             }
             searchInput.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, searchArgs)
-            kotlinx.coroutines.delay(700L)
 
-            // 4. Open matching chat row
-            val resultsRoot = inst.rootInActiveWindow
-            val clickedChat = clickMatchingWhatsAppChatResult(resultsRoot, contactName)
+            // 4. Poll up to 2000ms for matching chat row and open it
+            val resultsDeadline = System.currentTimeMillis() + 2000L
+            var clickedChat = false
+            while (System.currentTimeMillis() <= resultsDeadline) {
+                kotlinx.coroutines.delay(250L)
+                val resultsRoot = inst.rootInActiveWindow
+                if (clickMatchingWhatsAppChatResult(inst, resultsRoot, contactName)) {
+                    clickedChat = true
+                    break
+                }
+            }
             if (!clickedChat) {
                 return WhatsAppAutoSendResult(
                     status = WhatsAppAutoSendStatus.CHAT_NOT_FOUND,
@@ -506,6 +527,11 @@ class RafelAccessibilityService : AccessibilityService() {
 
             // 6. Type message draft into `:id/entry`
             if (message.isNotBlank()) {
+                if (!entryNode.isFocused) {
+                    entryNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    entryNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                    kotlinx.coroutines.delay(120L)
+                }
                 val msgArgs = android.os.Bundle().apply {
                     putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, message)
                 }
@@ -515,13 +541,40 @@ class RafelAccessibilityService : AccessibilityService() {
 
             // 7. Auto-send if enabled and verified; otherwise leave draft truthfully
             return if (autoSend && message.isNotBlank()) {
-                autoSendWhatsAppDraft(targetPackage, message, timeoutMs = 2400L)
+                autoSendWhatsAppDraft(targetPackage, message, timeoutMs = 4500L)
             } else {
                 WhatsAppAutoSendResult(
                     status = WhatsAppAutoSendStatus.DRAFT_OPEN_NOT_SENT,
                     detail = "WhatsApp chat opened via search with message draft ready."
                 )
             }
+        }
+
+        private fun clickNodeOrBoundsGesture(
+            inst: AccessibilityService,
+            node: AccessibilityNodeInfo?
+        ): Boolean {
+            if (node == null) return false
+            val clickable = findClickableSelfOrParent(node)
+            if (clickable != null && clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                return true
+            }
+            val bounds = Rect()
+            (clickable ?: node).getBoundsInScreen(bounds)
+            if (bounds.isEmpty && clickable != null) {
+                node.getBoundsInScreen(bounds)
+            }
+            if (!bounds.isEmpty) {
+                val path = Path().apply {
+                    moveTo(bounds.centerX().toFloat(), bounds.centerY().toFloat())
+                    lineTo(bounds.centerX().toFloat(), bounds.centerY().toFloat())
+                }
+                val gesture = GestureDescription.Builder()
+                    .addStroke(GestureDescription.StrokeDescription(path, 0, 50))
+                    .build()
+                return inst.dispatchGesture(gesture, null, null)
+            }
+            return false
         }
 
         private fun findWhatsAppSearchNode(
@@ -546,6 +599,7 @@ class RafelAccessibilityService : AccessibilityService() {
         }
 
         private fun clickMatchingWhatsAppChatResult(
+            inst: AccessibilityService,
             root: AccessibilityNodeInfo?,
             contactName: String
         ): Boolean {
@@ -554,12 +608,48 @@ class RafelAccessibilityService : AccessibilityService() {
             for (node in matches) {
                 // Avoid clicking the search EditText itself
                 if (node.isEditable) continue
-                val clickable = findClickableSelfOrParent(node)
-                if (clickable != null && clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                if (clickNodeOrBoundsGesture(inst, node)) {
+                    return true
+                }
+            }
+
+            // Phonetic / cross-script fallback across visible row labels
+            val targetPhonetic = com.example.phone.PhoneControlManager.phoneticContactKey(contactName)
+            val targetLower = contactName.trim().lowercase()
+            if (targetPhonetic.isNotBlank() || targetLower.isNotBlank()) {
+                val phoneticNode = findPhoneticChatRowNode(root, targetLower, targetPhonetic, depth = 0)
+                if (phoneticNode != null && clickNodeOrBoundsGesture(inst, phoneticNode)) {
                     return true
                 }
             }
             return false
+        }
+
+        private fun findPhoneticChatRowNode(
+            node: AccessibilityNodeInfo?,
+            targetLower: String,
+            targetPhonetic: String,
+            depth: Int
+        ): AccessibilityNodeInfo? {
+            if (node == null || depth > 25) return null
+            if (!node.isEditable && node.isVisibleToUser && !node.isPassword) {
+                val txt = node.text?.toString()?.trim().orEmpty()
+                if (txt.isNotBlank()) {
+                    val lowerTxt = txt.lowercase()
+                    val rowPhonetic = com.example.phone.PhoneControlManager.phoneticContactKey(txt)
+                    if ((targetLower.isNotBlank() && lowerTxt.contains(targetLower)) ||
+                        (targetPhonetic.isNotBlank() && rowPhonetic.isNotBlank() &&
+                            (rowPhonetic == targetPhonetic || rowPhonetic.contains(targetPhonetic) || targetPhonetic.contains(rowPhonetic)))
+                    ) {
+                        return node
+                    }
+                }
+            }
+            for (i in 0 until node.childCount) {
+                val found = findPhoneticChatRowNode(node.getChild(i), targetLower, targetPhonetic, depth + 1)
+                if (found != null) return found
+            }
+            return null
         }
 
         private fun findNodeByResourceSuffix(

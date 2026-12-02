@@ -294,6 +294,7 @@ object ToolSafetyGate {
                     .replace("what's app", "whatsapp")
                     .replace("what s app", "whatsapp")
                     .replace("whats app", "whatsapp")
+                    .replace(Regex("\\b(?:whatapp|watsapp|whatsap|whtsapp|whatssapp|what\\s+app)\\b"), "whatsapp")
                     .replace("व्हाट्स ऐप", "व्हाट्सएप")
                 val hasWhatsAppKeyword = listOf(
                     "whatsapp", "व्हाट्सएप", "व्हाट्सऐप", "वॉट्सऐप", "वाट्सएप"
@@ -522,6 +523,7 @@ object ToolSafetyGate {
                 val matchedYt = matchingIntent(AssistantIntent.SEARCH_YOUTUBE)
                 val normalizedYtTranscript = lowerTranscript
                     .replace("you tube", "youtube")
+                    .replace(Regex("\\b(?:youtobe|utube|youtuve|yootube)\\b"), "youtube")
                     .replace("यू ट्यूब", "यूट्यूब")
                 val hasYtKeyword = normalizedYtTranscript.contains("youtube") ||
                     Regex("\\byt\\b").containsMatchIn(normalizedYtTranscript) ||
@@ -533,10 +535,19 @@ object ToolSafetyGate {
                 )
                 val isPureYtAppOpen = semanticResult.intent == AssistantIntent.OPEN_APP &&
                     ytActionVerbs.none { normalizedYtTranscript.contains(it) }
+                val hasDirectYtQueryPreposition = Regex("(?:youtube|yt|यूट्यूब)\\s+(?:par|pe|me|mein|on|in|पर|पे|में)\\s+(.+)")
+                    .find(normalizedYtTranscript)
+                    ?.let { match ->
+                        val candidate = match.groupValues[1].trim()
+                        candidate !in listOf(
+                            "kholo", "khol", "khol do", "open", "open karo", "launch", "launch karo",
+                            "start", "start karo", "chalu", "chalu karo", "chalao", "खोलो", "खोल दो", "चलाओ"
+                        )
+                    } == true
                 val hasCompoundYtSearch = semanticResult.intent != AssistantIntent.GREETING &&
                     !isPureYtAppOpen &&
                     hasYtKeyword &&
-                    ytActionVerbs.any { normalizedYtTranscript.contains(it) }
+                    (ytActionVerbs.any { normalizedYtTranscript.contains(it) } || hasDirectYtQueryPreposition)
                 val effectiveQuery = args["query"]?.jsonPrimitive?.content ?: matchedYt?.target ?: queryTarget
                 val isAllowed = (matchedYt != null || hasCompoundYtSearch) && !effectiveQuery.isNullOrBlank()
 

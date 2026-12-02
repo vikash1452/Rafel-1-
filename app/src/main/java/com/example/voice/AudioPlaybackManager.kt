@@ -92,6 +92,7 @@ class AudioPlaybackManager(
 
     private fun runLoop() {
         var currentGen = -1L
+        var sawChunkForGen = false
         var totalFramesWrittenThisGen = 0L
         var pendingLeftoverByte: Byte? = null
         var firstPcmWriteLogged = false
@@ -113,15 +114,20 @@ class AudioPlaybackManager(
                         }
                         if (alignedChunk.isEmpty()) continue
 
-                        // First chunk of this response generation:
-                        if (item.generationId != currentGen || currentTrack == null) {
-                            // Release any prior track
-                            releaseTrackInternal()
-
+                        if (item.generationId != currentGen) {
                             currentGen = item.generationId
+                            sawChunkForGen = true
                             totalFramesWrittenThisGen = 0L
                             pendingLeftoverByte = null
                             firstPcmWriteLogged = false
+                        } else {
+                            sawChunkForGen = true
+                        }
+
+                        // First chunk of this response generation (or track failed/released earlier):
+                        if (currentTrack == null) {
+                            // Release any prior track
+                            releaseTrackInternal()
 
                             // Ensure volume and request audio focus
                             ensureSpeakerOutput()
@@ -173,13 +179,14 @@ class AudioPlaybackManager(
                     }
 
                     is QueueItem.TurnComplete -> {
-                        if (item.generationId == currentGen && item.generationId > cancelledGen) {
+                        if (item.generationId == currentGen && sawChunkForGen && item.generationId > cancelledGen) {
                             val track = currentTrack
                             if (track != null && track.playState == AudioTrack.PLAYSTATE_PLAYING && totalFramesWrittenThisGen > 0) {
                                 drainTrack(track, totalFramesWrittenThisGen, item.generationId)
                             }
                             releaseTrackInternal()
                             currentGen = -1L
+                            sawChunkForGen = false
                             totalFramesWrittenThisGen = 0L
                             firstPcmWriteLogged = false
                             isCurrentlySpeaking.set(false)

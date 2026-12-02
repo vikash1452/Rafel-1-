@@ -18,7 +18,8 @@ class VoiceActivityDetector(
     private val onSpeechStart: (preRollChunks: List<ShortArray>) -> Unit,
     private val onSpeechChunk: (chunk: ShortArray, length: Int) -> Unit,
     private val onSpeechEnd: () -> Unit,
-    private val onBargeInDetected: () -> Unit
+    private val onBargeInDetected: () -> Unit,
+    private val clockMs: () -> Long = { System.currentTimeMillis() }
 ) {
     private var isUserSpeaking = false
     private var consecutiveSpeechChunks = 0
@@ -30,6 +31,8 @@ class VoiceActivityDetector(
     private var aiSpeechStartTime = 0L
     private var wasAiSpeaking = false
     private var lastAiSpeakingEndTimestamp = 0L
+    private var waitingForAiStartTimestamp = 0L
+    private var stalledUnlockConsecutiveChunks = 0
 
     // Pre-roll buffer to retain audio immediately preceding speech onset
     private val preRollBuffer = ArrayDeque<ShortArray>(VoiceConfig.PRE_BUFFER_CHUNKS)
@@ -39,9 +42,11 @@ class VoiceActivityDetector(
      * echo in the next few frames is not misclassified as user speech onset.
      */
     @Synchronized
-    fun notifyAiSpeechEnded(timestampMs: Long = System.currentTimeMillis()) {
+    fun notifyAiSpeechEnded(timestampMs: Long = clockMs()) {
         wasAiSpeaking = false
         lastAiSpeakingEndTimestamp = timestampMs
+        waitingForAiStartTimestamp = 0L
+        stalledUnlockConsecutiveChunks = 0
         consecutiveSpeechChunks = 0
         bargeInConsecutiveChunks = 0
     }
@@ -57,13 +62,25 @@ class VoiceActivityDetector(
     fun processFrame(buffer: ShortArray, length: Int, isAiSpeaking: Boolean, isWaitingForAi: Boolean = false) {
         if (length <= 0) return
 
-        val nowMs = System.currentTimeMillis()
+        val nowMs = clockMs()
         if (isAiSpeaking) {
             wasAiSpeaking = true
-        } else if (wasAiSpeaking) {
-            wasAiSpeaking = false
-            lastAiSpeakingEndTimestamp = nowMs
-            consecutiveSpeechChunks = 0
+            waitingForAiStartTimestamp = 0L
+            stalledUnlockConsecutiveChunks = 0
+        } else {
+            if (wasAiSpeaking) {
+                wasAiSpeaking = false
+                lastAiSpeakingEndTimestamp = nowMs
+                consecutiveSpeechChunks = 0
+            }
+            if (isWaitingForAi) {
+                if (waitingForAiStartTimestamp == 0L) {
+                    waitingForAiStartTimestamp = nowMs
+                }
+            } else {
+                waitingForAiStartTimestamp = 0L
+                stalledUnlockConsecutiveChunks = 0
+            }
         }
 
         val rms = calculateRms(buffer, length)
@@ -79,6 +96,8 @@ class VoiceActivityDetector(
         // Ambient noise, speaker acoustic coupling, and microphone silence MUST NOT
         // trigger onSpeechEnd or accidental interruption, while sustained loud user
         // speech above bargeInThreshold cleanly initiates barge-in!
+        // If WAITING_FOR_AI stalls >= 3500ms without AI audio, allow normal speech
+        // (SPEECH_THRESHOLD for 2 chunks) to break out cleanly.
         // =========================================================================
         if (isAiSpeaking || isWaitingForAi) {
             if (isUserSpeaking) {
@@ -88,41 +107,64 @@ class VoiceActivityDetector(
                 postBufferChunksSent = 0
             }
 
-            // Stricter RMS threshold to ignore device loudspeaker echo and ambient noise
-            val bargeInThreshold = maxOf(VoiceConfig.BARGE_IN_THRESHOLD, estimatedNoiseFloor * 2.8)
-            val isBargeInSpeech = rms >= bargeInThreshold
-
             // Maintain pre-roll buffer in case barge-in occurs
             if (preRollBuffer.size >= VoiceConfig.PRE_BUFFER_CHUNKS) {
                 preRollBuffer.removeFirst()
             }
             preRollBuffer.addLast(buffer.copyOf(length))
 
+            val waitingStalled = !isAiSpeaking && isWaitingForAi &&
+                waitingForAiStartTimestamp > 0L &&
+                (nowMs - waitingForAiStartTimestamp) >= 3500L
+
+            val bargeInThreshold = maxOf(VoiceConfig.BARGE_IN_THRESHOLD, estimatedNoiseFloor * 2.8)
+            val normalSpeechThreshold = maxOf(VoiceConfig.SPEECH_THRESHOLD, estimatedNoiseFloor * 1.8)
+            val isBargeInSpeech = rms >= bargeInThreshold
+            val isStalledUnlockSpeech = waitingStalled && rms >= normalSpeechThreshold
+
+            var triggered = false
             if (isBargeInSpeech) {
                 bargeInConsecutiveChunks++
-                if (bargeInConsecutiveChunks >= VoiceConfig.VAD_MIN_BARGE_IN_CHUNKS) {
-                    RafelLogger.logDiagnostic("[BARGE-IN] user interrupted Rafel (waiting=$isWaitingForAi, speaking=$isAiSpeaking, rms=$rms, threshold=$bargeInThreshold)")
-                    RafelLogger.logInterruption("Genuine user barge-in detected! RMS=$rms (Threshold=$bargeInThreshold)")
-                    bargeInConsecutiveChunks = 0
-                    consecutiveSpeechChunks = 0
-                    isUserSpeaking = true
-                    speechStartTimestamp = nowMs
-                    silenceStartTimestamp = 0L
-                    postBufferChunksSent = 0
-
-                    // 1. Notify service to cancel pending response / halt playback immediately
-                    onBargeInDetected()
-
-                    // 2. Forward pre-roll audio so initial syllable/word of user is not cut
-                    val preRoll = preRollBuffer.toList()
-                    preRollBuffer.clear()
-                    onSpeechStart(preRoll)
-
-                    // 3. Forward current chunk
-                    onSpeechChunk(buffer, length)
+                stalledUnlockConsecutiveChunks = if (isStalledUnlockSpeech) stalledUnlockConsecutiveChunks + 1 else 0
+                if (bargeInConsecutiveChunks >= VoiceConfig.VAD_MIN_BARGE_IN_CHUNKS ||
+                    stalledUnlockConsecutiveChunks >= 2
+                ) {
+                    triggered = true
+                }
+            } else if (isStalledUnlockSpeech) {
+                bargeInConsecutiveChunks = 0
+                stalledUnlockConsecutiveChunks++
+                if (stalledUnlockConsecutiveChunks >= 2) {
+                    triggered = true
                 }
             } else {
                 bargeInConsecutiveChunks = 0
+                stalledUnlockConsecutiveChunks = 0
+            }
+
+            if (triggered) {
+                val thresholdUsed = if (waitingStalled) normalSpeechThreshold else bargeInThreshold
+                RafelLogger.logDiagnostic("[BARGE-IN] user interrupted Rafel (waiting=$isWaitingForAi, stalled=$waitingStalled, speaking=$isAiSpeaking, rms=$rms, threshold=$thresholdUsed)")
+                RafelLogger.logInterruption("Genuine user barge-in detected! RMS=$rms (Threshold=$thresholdUsed)")
+                bargeInConsecutiveChunks = 0
+                stalledUnlockConsecutiveChunks = 0
+                waitingForAiStartTimestamp = 0L
+                consecutiveSpeechChunks = 0
+                isUserSpeaking = true
+                speechStartTimestamp = nowMs
+                silenceStartTimestamp = 0L
+                postBufferChunksSent = 0
+
+                // 1. Notify service to cancel pending response / halt playback immediately
+                onBargeInDetected()
+
+                // 2. Forward pre-roll audio so initial syllable/word of user is not cut
+                val preRoll = preRollBuffer.toList()
+                preRollBuffer.clear()
+                onSpeechStart(preRoll)
+
+                // 3. Forward current chunk
+                onSpeechChunk(buffer, length)
             }
             return
         }
@@ -181,7 +223,7 @@ class VoiceActivityDetector(
             }
         } else {
             // User is actively speaking
-            val now = System.currentTimeMillis()
+            val now = clockMs()
             val totalSpeechDuration = now - speechStartTimestamp
 
             if (isSpeechNow) {
@@ -251,6 +293,8 @@ class VoiceActivityDetector(
         aiSpeechStartTime = 0L
         wasAiSpeaking = false
         lastAiSpeakingEndTimestamp = 0L
+        waitingForAiStartTimestamp = 0L
+        stalledUnlockConsecutiveChunks = 0
         preRollBuffer.clear()
     }
 

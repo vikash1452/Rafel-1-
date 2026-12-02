@@ -362,9 +362,9 @@ fun ComposioHubSection() {
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = "Composio API Key active (Encrypted)",
+                                        text = "Composio Key Active",
                                         color = Color.White.copy(alpha = 0.9f),
-                                        fontSize = 12.sp,
+                                        fontSize = 12.5.sp,
                                         fontWeight = FontWeight.Medium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -409,6 +409,7 @@ fun ComposioHubSection() {
                             border = BorderStroke(1.dp, HubGold.copy(alpha = 0.55f)),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = HubAmber),
                             shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
@@ -423,7 +424,7 @@ fun ComposioHubSection() {
                             } else {
                                 Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Scan & Sync", fontWeight = FontWeight.Bold, fontSize = 12.5.sp, maxLines = 1)
+                                Text("Scan & Sync", fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
                             }
                         }
 
@@ -443,17 +444,18 @@ fun ComposioHubSection() {
                                 disabledContentColor = Color.White.copy(alpha = 0.45f)
                             ),
                             shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
                                 .testTag("composio_connect_next_button")
                         ) {
                             Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
                             Text(
-                                text = if (nextToConnect != null) "Connect Next" else "All Linked",
+                                text = if (nextToConnect != null) "Link Next" else "All Linked",
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 12.5.sp,
+                                fontSize = 12.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )

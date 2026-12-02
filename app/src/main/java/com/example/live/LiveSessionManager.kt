@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.*
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -25,6 +26,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -76,12 +78,26 @@ class LiveSessionManager(
     private val currentTurnTtfaMs = AtomicLong(0L)
     var wsEndpointOverride: String? = null
 
-    val modelTurnChunkCount = java.util.concurrent.atomic.AtomicInteger(0)
+    val modelTurnChunkCount = AtomicInteger(0)
     val modelTurnTotalAudioBytes = AtomicLong(0L)
-    val modelTurnInProgress = java.util.concurrent.atomic.AtomicBoolean(false)
+    val modelTurnInProgress = AtomicBoolean(false)
+    private val pendingToolCallCount = AtomicInteger(0)
+    private val cancelledToolCallIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val postSetupReconnectCount = AtomicInteger(0)
+    private var connectWatchdogJob: Job? = null
+    var connectTimeoutMs: Long = 10000L
     var getPlaybackQueueBytes: (() -> Long)? = null
     var onSessionReady: (() -> Unit)? = null
     @Volatile private var forceNewUiAssistantLine = false
+
+    fun hasPendingToolCall(): Boolean = pendingToolCallCount.get() > 0
+
+    fun getCurrentTurnAudioBytes(): Long = activeTurnAudioBytes
+
+    private companion object {
+        const val MAX_POST_SETUP_RECONNECTS = 2
+        const val TOOL_EXECUTION_TIMEOUT_MS = 18000L
+    }
 
     private var lastReceivedServerMessageType = "NONE"
     private val recentServerMessages = java.util.concurrent.ConcurrentLinkedQueue<String>()
@@ -252,6 +268,7 @@ class LiveSessionManager(
                 put("description", "Clears temporary message notifications cache.")
                 putJsonObject("parameters") {
                     put("type", "OBJECT")
+                    putJsonObject("properties") {}
                 }
             })
             add(buildJsonObject {
@@ -1025,11 +1042,15 @@ class LiveSessionManager(
 
     @Synchronized
     fun startSession(overrideModel: String? = null) {
-        startSessionInternal(overrideModel = overrideModel, preserveFallbacks = false)
+        startSessionInternal(overrideModel = overrideModel, preserveFallbacks = false, resetRecoveryBudget = true)
     }
 
     @Synchronized
-    private fun startSessionInternal(overrideModel: String? = null, preserveFallbacks: Boolean = false) {
+    private fun startSessionInternal(
+        overrideModel: String? = null,
+        preserveFallbacks: Boolean = false,
+        resetRecoveryBudget: Boolean = true
+    ) {
         if (webSocket != null) {
             RafelLogger.logDiagnostic("startSession ignored: webSocket already active")
             return
@@ -1039,6 +1060,11 @@ class LiveSessionManager(
             useMinimalSetupFallback = false
             useV1BetaFallback = false
         }
+        if (resetRecoveryBudget) {
+            postSetupReconnectCount.set(0)
+        }
+        pendingToolCallCount.set(0)
+        cancelledToolCallIds.clear()
 
         if (!aiModelManager.cloudInferenceEnabled.value || !aiModelManager.healthMonitor.isOnline.value) {
             RafelLiveDiagnostics.onlineOrOfflineMode.value = "OFFLINE"
@@ -1157,19 +1183,21 @@ class LiveSessionManager(
 
                 if (!isSetupComplete && activeSessionUsesV1Alpha && !useV1BetaFallback) {
                     android.util.Log.w("RAFEL-WS", "v1alpha Affective Dialog closing ($code: $reason). Falling back to v1beta seamlessly...")
+                    cancelConnectWatchdog()
                     useV1BetaFallback = true
                     this@LiveSessionManager.webSocket = null
                     isSetupComplete = false
-                    startSessionInternal(overrideModel = activeModelInUse, preserveFallbacks = true)
+                    startSessionInternal(overrideModel = activeModelInUse, preserveFallbacks = true, resetRecoveryBudget = false)
                     return
                 }
 
                 if (!isSetupComplete && code == 1007 && !useMinimalSetupFallback) {
                     android.util.Log.w("RAFEL-WS", "Model $activeModelInUse returned 1007 on tuned setup ($reason). Retrying with minimal setup...")
+                    cancelConnectWatchdog()
                     useMinimalSetupFallback = true
                     this@LiveSessionManager.webSocket = null
                     isSetupComplete = false
-                    startSessionInternal(overrideModel = activeModelInUse, preserveFallbacks = true)
+                    startSessionInternal(overrideModel = activeModelInUse, preserveFallbacks = true, resetRecoveryBudget = false)
                     return
                 }
 
@@ -1190,11 +1218,26 @@ class LiveSessionManager(
                     }
                     if (nextFallbackModel != null && nextFallbackModel != activeModelInUse) {
                         android.util.Log.i("RAFEL-WS", "Model $activeModelInUse rejected in onClosing ($code). Automatically falling back to $nextFallbackModel...")
+                        cancelConnectWatchdog()
                         this@LiveSessionManager.webSocket = null
                         isSetupComplete = false
-                        startSessionInternal(overrideModel = nextFallbackModel, preserveFallbacks = false)
+                        startSessionInternal(overrideModel = nextFallbackModel, preserveFallbacks = false, resetRecoveryBudget = false)
                         return
                     }
+                }
+
+                if (isSetupComplete && code != 1000 && code != 1001 && code != 401 && code != 403 &&
+                    postSetupReconnectCount.incrementAndGet() <= MAX_POST_SETUP_RECONNECTS
+                ) {
+                    RafelLogger.logDiagnostic("Post-setup WS closing ($code: $reason) — auto-recovering (${postSetupReconnectCount.get()}/$MAX_POST_SETUP_RECONNECTS)")
+                    cancelConnectWatchdog()
+                    cancelWatchdog()
+                    pendingToolCallCount.set(0)
+                    modelTurnInProgress.set(false)
+                    this@LiveSessionManager.webSocket = null
+                    isSetupComplete = false
+                    startSessionInternal(overrideModel = activeModelInUse, preserveFallbacks = false, resetRecoveryBudget = false)
+                    return
                 }
 
                 val formattedErr = "Gemini Live Error:\nHTTP/code: $code\nmessage: Closing: $reason\ncloseCode: $code\ncloseReason: $reason"
@@ -1213,6 +1256,7 @@ class LiveSessionManager(
                 val responseCode = response?.code ?: 0
                 val errorBody = try { response?.body?.string() ?: "None" } catch (_: Exception) { "None" }
                 val recent = recentServerMessages.toList().joinToString(" -> ")
+                val wasSetupComplete = isSetupComplete
 
                 android.util.Log.e("RAFEL-WS", """
                     [WS_FAILURE]
@@ -1229,7 +1273,9 @@ class LiveSessionManager(
                 """.trimIndent())
 
                 val formattedErr = "Gemini Live Error:\nHTTP/code: $responseCode\nmessage: $excMsg ($errorBody)\ncloseCode: $responseCode\ncloseReason: ${t.localizedMessage ?: "Connection Failure"}"
+                cancelConnectWatchdog()
                 cancelWatchdog()
+                pendingToolCallCount.set(0)
                 currentGenerationId.incrementAndGet()
                 modelTurnInProgress.set(false)
                 onServerInterrupted()
@@ -1244,16 +1290,16 @@ class LiveSessionManager(
                     model = activeModelInUse,
                     sanitizedEndpoint = sanitizedEndpoint
                 )
-                if (!isSetupComplete && activeSessionUsesV1Alpha && !useV1BetaFallback && responseCode != 401 && responseCode != 403) {
+                if (!wasSetupComplete && activeSessionUsesV1Alpha && !useV1BetaFallback && responseCode != 401 && responseCode != 403) {
                     android.util.Log.w("RAFEL-WS", "v1alpha Affective Dialog connection failed (HTTP $responseCode: $excMsg). Falling back to v1beta...")
                     useV1BetaFallback = true
                     this@LiveSessionManager.webSocket = null
                     isSetupComplete = false
-                    startSessionInternal(overrideModel = activeModelInUse, preserveFallbacks = true)
+                    startSessionInternal(overrideModel = activeModelInUse, preserveFallbacks = true, resetRecoveryBudget = false)
                     return
                 }
                 val elapsedBeforeFail = (System.currentTimeMillis() - sessionConnectStartTimeMs.get()).coerceAtLeast(1L)
-                val nextFallback = if (!isSetupComplete && responseCode != 401 && responseCode != 403) {
+                val nextFallback = if (!wasSetupComplete && responseCode != 401 && responseCode != 403) {
                     aiModelManager.onModelFailureAndSelectFallback(
                         taskType = com.example.ai.router.ModelTaskType.LIVE_AUDIO,
                         failedModelId = activeModelInUse,
@@ -1272,7 +1318,15 @@ class LiveSessionManager(
                 isSetupComplete = false
                 if (nextFallback != null) {
                     android.util.Log.i("RAFEL-WS", "Auto-switching Live model from $activeModelInUse to ${nextFallback.liveSetupModelName} after connection failure...")
-                    startSessionInternal(overrideModel = nextFallback.liveSetupModelName, preserveFallbacks = false)
+                    startSessionInternal(overrideModel = nextFallback.liveSetupModelName, preserveFallbacks = false, resetRecoveryBudget = false)
+                    return
+                }
+
+                if (wasSetupComplete && responseCode != 401 && responseCode != 403 &&
+                    postSetupReconnectCount.incrementAndGet() <= MAX_POST_SETUP_RECONNECTS
+                ) {
+                    RafelLogger.logDiagnostic("Post-setup WS failure ($responseCode: $excMsg) — auto-recovering (${postSetupReconnectCount.get()}/$MAX_POST_SETUP_RECONNECTS)")
+                    startSessionInternal(overrideModel = activeModelInUse, preserveFallbacks = false, resetRecoveryBudget = false)
                     return
                 }
 
@@ -1289,13 +1343,14 @@ class LiveSessionManager(
                 }
                 val recent = recentServerMessages.toList().joinToString(" -> ")
                 android.util.Log.w("RAFEL-WS", "[WS_CLOSED] code=$code reason='$reason' setupComplete=$isSetupComplete lastMsgType=$lastReceivedServerMessageType recentMsgs=[$recent]")
+                cancelConnectWatchdog()
 
                 if (!isSetupComplete && activeSessionUsesV1Alpha && !useV1BetaFallback) {
                     android.util.Log.w("RAFEL-WS", "v1alpha Affective Dialog closed ($code: $reason). Falling back to v1beta seamlessly...")
                     useV1BetaFallback = true
                     this@LiveSessionManager.webSocket = null
                     isSetupComplete = false
-                    startSessionInternal(overrideModel = activeModelInUse, preserveFallbacks = true)
+                    startSessionInternal(overrideModel = activeModelInUse, preserveFallbacks = true, resetRecoveryBudget = false)
                     return
                 }
 
@@ -1304,7 +1359,7 @@ class LiveSessionManager(
                     useMinimalSetupFallback = true
                     this@LiveSessionManager.webSocket = null
                     isSetupComplete = false
-                    startSessionInternal(overrideModel = activeModelInUse, preserveFallbacks = true)
+                    startSessionInternal(overrideModel = activeModelInUse, preserveFallbacks = true, resetRecoveryBudget = false)
                     return
                 }
 
@@ -1328,14 +1383,28 @@ class LiveSessionManager(
                         android.util.Log.i("RAFEL-WS", "Model $activeModelInUse rejected ($code). Automatically falling back to $nextFallbackModel...")
                         this@LiveSessionManager.webSocket = null
                         isSetupComplete = false
-                        startSessionInternal(overrideModel = nextFallbackModel, preserveFallbacks = false)
+                        startSessionInternal(overrideModel = nextFallbackModel, preserveFallbacks = false, resetRecoveryBudget = false)
                         return
                     }
+                }
+
+                if (isSetupComplete && code != 1000 && code != 1001 && code != 401 && code != 403 &&
+                    postSetupReconnectCount.incrementAndGet() <= MAX_POST_SETUP_RECONNECTS
+                ) {
+                    RafelLogger.logDiagnostic("Post-setup WS closed ($code: $reason) — auto-recovering (${postSetupReconnectCount.get()}/$MAX_POST_SETUP_RECONNECTS)")
+                    cancelWatchdog()
+                    pendingToolCallCount.set(0)
+                    modelTurnInProgress.set(false)
+                    this@LiveSessionManager.webSocket = null
+                    isSetupComplete = false
+                    startSessionInternal(overrideModel = activeModelInUse, preserveFallbacks = false, resetRecoveryBudget = false)
+                    return
                 }
 
                 RafelLiveDiagnostics.webSocketState.value = "CLOSED ($code: $reason)"
                 val formattedErr = "Gemini Live Error:\nHTTP/code: $code\nmessage: Closed: $reason\ncloseCode: $code\ncloseReason: $reason"
                 cancelWatchdog()
+                pendingToolCallCount.set(0)
                 currentGenerationId.incrementAndGet()
                 modelTurnInProgress.set(false)
                 onServerInterrupted()
@@ -1348,6 +1417,7 @@ class LiveSessionManager(
                 isSetupComplete = false
             }
         })
+        startConnectWatchdog(sessionId)
     }
 
     private fun sendSetupMessage(ws: WebSocket, sessionId: Long) {
@@ -1469,6 +1539,45 @@ PHONE TOOLS (SILENT & NATURAL):
     var interChunkTimeoutMs: Long = 6000L
     var maxTurnDurationMs: Long = 30000L
 
+    private fun startConnectWatchdog(sessionId: Long) {
+        cancelConnectWatchdog()
+        connectWatchdogJob = scope.launch {
+            delay(connectTimeoutMs)
+            if (sessionId == currentSessionId.get() && !isSetupComplete) {
+                RafelLogger.logLiveError("Connect watchdog timeout waiting for setupComplete (sessionId=$sessionId)")
+                val elapsedMs = (System.currentTimeMillis() - sessionConnectStartTimeMs.get()).coerceAtLeast(connectTimeoutMs)
+                val nextFallback = if (wsEndpointOverride == null) {
+                    aiModelManager.onModelFailureAndSelectFallback(
+                        taskType = com.example.ai.router.ModelTaskType.LIVE_AUDIO,
+                        failedModelId = activeModelInUse,
+                        reason = "Connect handshake timeout (${connectTimeoutMs}ms)",
+                        httpOrWsCode = 408,
+                        hasApiKey = getEffectiveApiKey().isNotBlank(),
+                        elapsedBeforeFailureMs = elapsedMs
+                    )
+                } else null
+                val fallbackModel = nextFallback?.liveSetupModelName
+                if (fallbackModel != null && fallbackModel != activeModelInUse) {
+                    reconnectSession("Connect timeout fallback", overrideModel = fallbackModel)
+                } else if (postSetupReconnectCount.incrementAndGet() <= MAX_POST_SETUP_RECONNECTS) {
+                    reconnectSession("Connect timeout retry", overrideModel = activeModelInUse)
+                } else {
+                    try { webSocket?.close(1000, "Connect timeout") } catch (_: Exception) {}
+                    webSocket = null
+                    isSetupComplete = false
+                    RafelLiveDiagnostics.webSocketState.value = "ERROR"
+                    RafelLiveDiagnostics.lastWebSocketError.value = "Connection timed out before setupComplete"
+                    updateState(RafelVoiceState.ERROR)
+                }
+            }
+        }
+    }
+
+    private fun cancelConnectWatchdog() {
+        connectWatchdogJob?.cancel()
+        connectWatchdogJob = null
+    }
+
     fun startWatchdog(turnId: String, genId: Long) {
         watchdogJob?.cancel()
         activeWatchedTurnId.set(turnId)
@@ -1477,9 +1586,13 @@ PHONE TOOLS (SILENT & NATURAL):
 
         watchdogJob = scope.launch {
             val startMs = System.currentTimeMillis()
+            var lastLoopMs = startMs
+            var waitingElapsedMs = 0L
             while (true) {
                 delay(300L)
                 val now = System.currentTimeMillis()
+                val delta = (now - lastLoopMs).coerceAtLeast(0L)
+                lastLoopMs = now
 
                 // Check 1: Old generation check: If currentGenerationId has moved forward, abort old watchdog
                 if (currentGenerationId.get() != genId) {
@@ -1492,12 +1605,17 @@ PHONE TOOLS (SILENT & NATURAL):
                     break
                 }
 
-                // Stage 1: Waiting for model to begin response
+                // Stage 1: Waiting for model to begin response (paused while tool calls are running)
                 if (state == RafelVoiceState.WAITING_FOR_AI && !modelTurnInProgress.get()) {
-                    if (now - startMs > responseStartTimeoutMs) {
-                        handleWatchdogTimeout(turnId, genId, "No response from Gemini Live within ${responseStartTimeoutMs}ms")
-                        break
+                    if (!hasPendingToolCall()) {
+                        waitingElapsedMs += delta
+                        if (waitingElapsedMs > responseStartTimeoutMs) {
+                            handleWatchdogTimeout(turnId, genId, "No response from Gemini Live within ${responseStartTimeoutMs}ms")
+                            break
+                        }
                     }
+                } else {
+                    waitingElapsedMs = 0L
                 }
 
                 // Stage 2: Model response started, receiving audio chunks, waiting for turnComplete
@@ -1571,13 +1689,20 @@ PHONE TOOLS (SILENT & NATURAL):
     }
 
     @Synchronized
-    fun reconnectSession(reason: String, overrideModel: String? = null) {
+    fun reconnectSession(reason: String, overrideModel: String? = null, resetRecoveryBudget: Boolean = false) {
+        cancelConnectWatchdog()
+        cancelWatchdog()
+        pendingToolCallCount.set(0)
         try {
             webSocket?.close(1000, reason)
         } catch (_: Exception) {}
         webSocket = null
         isSetupComplete = false
-        startSession(overrideModel = overrideModel)
+        startSessionInternal(
+            overrideModel = overrideModel,
+            preserveFallbacks = false,
+            resetRecoveryBudget = resetRecoveryBudget
+        )
     }
 
     private fun handleServerMessage(text: String, sessionId: Long) {
@@ -1633,6 +1758,7 @@ PHONE TOOLS (SILENT & NATURAL):
             }
 
             if (jsonMsg.containsKey("setupComplete") || jsonMsg.containsKey("setup_complete")) {
+                cancelConnectWatchdog()
                 isSetupComplete = true
                 val connectElapsedMs = if (sessionConnectStartTimeMs.get() > 0L) {
                     (System.currentTimeMillis() - sessionConnectStartTimeMs.get()).coerceAtLeast(1L)
@@ -1862,7 +1988,9 @@ PHONE TOOLS (SILENT & NATURAL):
                         ttfrMs = currentTurnTtfrMs.get().takeIf { it > 0L },
                         ttfaMs = currentTurnTtfaMs.get().takeIf { it > 0L }
                     )
-                    if (totalChunks == 0) {
+                    if (totalChunks > 0) {
+                        postSetupReconnectCount.set(0)
+                    } else {
                         updateState(RafelVoiceState.LISTENING)
                     }
                     onTurnComplete(genId)
@@ -1872,19 +2000,18 @@ PHONE TOOLS (SILENT & NATURAL):
             val toolCallObj = (jsonMsg["toolCall"] ?: jsonMsg["tool_call"])?.jsonObject
             if (toolCallObj != null) {
                 val functionCalls = (toolCallObj["functionCalls"] ?: toolCallObj["function_calls"])?.jsonArray
-
-                functionCalls?.forEach { callElement ->
-                    val callObj = callElement.jsonObject
-                    val id = callObj["id"]?.jsonPrimitive?.content ?: ""
-                    val name = callObj["name"]?.jsonPrimitive?.content ?: ""
-                    val args = callObj["args"]?.jsonObject ?: buildJsonObject { }
-
-                    executeToolAndRespond(id, name, args)
+                if (functionCalls != null && functionCalls.isNotEmpty()) {
+                    executeToolCallsAndRespond(functionCalls, sessionId)
                 }
             }
 
-            if (jsonMsg.containsKey("toolCallCancellation")) {
-                RafelLogger.logDiagnostic("Server sent toolCallCancellation")
+            val cancelObj = (jsonMsg["toolCallCancellation"] ?: jsonMsg["tool_call_cancellation"])?.jsonObject
+            if (cancelObj != null) {
+                val ids = cancelObj["ids"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+                RafelLogger.logDiagnostic("Server sent toolCallCancellation: ids=$ids")
+                if (ids.isNotEmpty()) {
+                    cancelledToolCallIds.addAll(ids)
+                }
             }
 
             if (jsonMsg.containsKey("goAway")) {
@@ -2052,52 +2179,116 @@ PHONE TOOLS (SILENT & NATURAL):
     @Volatile private var lastToolArgs: String? = null
     @Volatile private var lastToolResult: String? = null
 
-    private fun executeToolAndRespond(id: String, name: String, args: JsonObject) {
-        // Mark synchronously that the model emitted a toolCall for the current turn before coroutine launch
+    private fun executeToolCallsAndRespond(functionCalls: JsonArray, sessionId: Long) {
+        val parsedCalls = functionCalls.map { callElement ->
+            val callObj = callElement.jsonObject
+            val id = callObj["id"]?.jsonPrimitive?.content ?: ""
+            val name = callObj["name"]?.jsonPrimitive?.content ?: ""
+            val args = callObj["args"]?.jsonObject ?: buildJsonObject { }
+            Triple(id, name, args)
+        }
+        if (parsedCalls.isEmpty()) return
+
+        // Synchronously mark tool-call active and cancel pre-tool watchdog BEFORE launching execution
+        // so the 8s Stage-1 watchdog never kills long-running WhatsApp/YouTube/Contacts actions.
         synchronized(turnSyncLock) {
             currentTurn?.modelEmittedToolCall?.set(true)
         }
-        // Create an immutable decision envelope for this tool call from current turn
-        val turnSnapshot = getCurrentTurnSnapshot(toolCallId = id)
-        lastToolName = name
-        lastToolArgs = args.toString()
-        if (BuildConfig.DEBUG) {
-            android.util.Log.i("RAFEL-DIAGNOSTIC", "TOOL_CALL_RECEIVED: id=$id, name=$name, args=$args")
+        cancelWatchdog()
+        pendingToolCallCount.incrementAndGet()
+
+        val turnSnapshots = parsedCalls.map { (id, name, args) ->
+            if (BuildConfig.DEBUG) {
+                android.util.Log.i("RAFEL-DIAGNOSTIC", "TOOL_CALL_RECEIVED: id=$id, name=$name, args=$args")
+            }
+            Triple(id, name, args) to getCurrentTurnSnapshot(toolCallId = id)
         }
+        lastToolName = parsedCalls.last().second
+        lastToolArgs = parsedCalls.last().third.toString()
         updateState(RafelVoiceState.WAITING_FOR_AI)
+
         scope.launch {
-            if (BuildConfig.DEBUG) {
-                RafelLogger.logDiagnostic("Evaluating tool execution request: $name with turn=${turnSnapshot.userTurnId}, transcript: '${turnSnapshot.transcript}'")
-            }
-            val resultStr = toolEngine.execute(name, args, turnSnapshot)
-            lastToolResult = resultStr
-            if (BuildConfig.DEBUG) {
-                android.util.Log.i("RAFEL-DIAGNOSTIC", "TOOL_RESULT_SENT: id=$id, name=$name, result=$resultStr")
+            var decremented = false
+            try {
+                val functionResponses = mutableListOf<JsonObject>()
+                for ((callTriple, turnSnapshot) in turnSnapshots) {
+                    val (id, name, args) = callTriple
+                    if (id.isNotBlank() && cancelledToolCallIds.remove(id)) {
+                        RafelLogger.logDiagnostic("Skipping cancelled toolCall before execution: id=$id, name=$name")
+                        continue
+                    }
+                    if (BuildConfig.DEBUG) {
+                        RafelLogger.logDiagnostic("Evaluating tool execution request: $name with turn=${turnSnapshot.userTurnId}, transcript: '${turnSnapshot.transcript}'")
+                    }
+                    val resultStr = try {
+                        withTimeoutOrNull(TOOL_EXECUTION_TIMEOUT_MS) {
+                            toolEngine.execute(name, args, turnSnapshot)
+                        } ?: "TIMEOUT: Tool '$name' exceeded ${TOOL_EXECUTION_TIMEOUT_MS / 1000}s execution limit."
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        "ERROR: Tool '$name' failed: ${e.message}"
+                    }
 
-                val effectiveTranscript = turnSnapshot.transcript ?: liveInputTranscript ?: "VOICE_INPUT"
-                android.util.Log.i("RAFEL-ROUTER", "=== REQUEST ROUTER DIAGNOSTIC ===")
-                android.util.Log.i("RAFEL-ROUTER", "[REQUEST]\ntranscript=$effectiveTranscript\nintent=$name\nrouterDecision=TOOL_EXECUTION\ntoolSelected=$name\ntoolArguments=$args\nconversationContextUsed=true")
-                android.util.Log.i("RAFEL-ROUTER", "[RESPONSE]\nmodelText=${currentTurnAssistantText.toString().trim()}\ntoolResult=$resultStr\nfinalResponse=$resultStr")
-            }
+                    lastToolResult = resultStr
+                    if (BuildConfig.DEBUG) {
+                        android.util.Log.i("RAFEL-DIAGNOSTIC", "TOOL_RESULT_SENT: id=$id, name=$name, result=$resultStr")
 
-            val responseMsg = buildJsonObject {
-                putJsonObject("toolResponse") {
-                    putJsonArray("functionResponses") {
-                        add(buildJsonObject {
+                        val effectiveTranscript = turnSnapshot.transcript ?: liveInputTranscript ?: "VOICE_INPUT"
+                        android.util.Log.i("RAFEL-ROUTER", "=== REQUEST ROUTER DIAGNOSTIC ===")
+                        android.util.Log.i("RAFEL-ROUTER", "[REQUEST]\ntranscript=$effectiveTranscript\nintent=$name\nrouterDecision=TOOL_EXECUTION\ntoolSelected=$name\ntoolArguments=$args\nconversationContextUsed=true")
+                        android.util.Log.i("RAFEL-ROUTER", "[RESPONSE]\nmodelText=${currentTurnAssistantText.toString().trim()}\ntoolResult=$resultStr\nfinalResponse=$resultStr")
+                    }
+
+                    if (id.isNotBlank() && cancelledToolCallIds.remove(id)) {
+                        RafelLogger.logDiagnostic("Dropping toolResponse for cancelled call: id=$id, name=$name")
+                        continue
+                    }
+
+                    functionResponses.add(
+                        buildJsonObject {
                             put("id", id)
                             put("name", name)
                             putJsonObject("response") {
                                 put("result", resultStr)
                             }
-                        })
+                        }
+                    )
+                }
+
+                if (sessionId != currentSessionId.get()) {
+                    RafelLogger.logDiagnostic("Dropping batched toolResponse: session changed (expected=$sessionId, current=${currentSessionId.get()})")
+                    return@launch
+                }
+
+                pendingToolCallCount.decrementAndGet()
+                decremented = true
+
+                if (functionResponses.isEmpty()) {
+                    if (_rafelState.value == RafelVoiceState.WAITING_FOR_AI && !modelTurnInProgress.get()) {
+                        updateState(RafelVoiceState.LISTENING)
+                    }
+                    return@launch
+                }
+
+                val responseMsg = buildJsonObject {
+                    putJsonObject("toolResponse") {
+                        putJsonArray("functionResponses") {
+                            functionResponses.forEach { add(it) }
+                        }
                     }
                 }
+                turnRequestSentTimeMs.set(System.currentTimeMillis())
+                currentTurnTtfrMs.set(0L)
+                currentTurnTtfaMs.set(0L)
+                webSocket?.send(responseMsg.toString())
+                val turnIdForWatchdog = turnSnapshots.first().second.userTurnId
+                startWatchdog(turnIdForWatchdog, currentGenerationId.get())
+            } finally {
+                if (!decremented) {
+                    pendingToolCallCount.decrementAndGet()
+                }
             }
-            turnRequestSentTimeMs.set(System.currentTimeMillis())
-            currentTurnTtfrMs.set(0L)
-            currentTurnTtfaMs.set(0L)
-            webSocket?.send(responseMsg.toString())
-            startWatchdog(turnSnapshot.userTurnId, currentGenerationId.get())
         }
     }
 
@@ -2122,10 +2313,12 @@ PHONE TOOLS (SILENT & NATURAL):
             }
             com.example.tools.AssistantIntent.DEVICE_CONTROL -> {
                 when (intentResult.target) {
-                    "torch_on" -> "toggleTorch" to buildJsonObject { put("enable", true) }
-                    "torch_off" -> "toggleTorch" to buildJsonObject { put("enable", false) }
-                    "volume_up" -> "adjustVolume" to buildJsonObject { put("direction", "up") }
-                    "volume_down" -> "adjustVolume" to buildJsonObject { put("direction", "down") }
+                    "torch_on" -> "toggleTorch" to buildJsonObject { put("state", "on") }
+                    "torch_off" -> "toggleTorch" to buildJsonObject { put("state", "off") }
+                    "volume" -> {
+                        val dir = intentResult.secondaryData ?: "up"
+                        "adjustVolume" to buildJsonObject { put("direction", dir) }
+                    }
                     else -> null
                 }
             }
@@ -2138,7 +2331,7 @@ PHONE TOOLS (SILENT & NATURAL):
             }
             com.example.tools.AssistantIntent.OPEN_IN_BROWSER -> {
                 val urlOrQuery = intentResult.target?.takeIf { it.isNotBlank() } ?: return null
-                "openInBrowser" to buildJsonObject { put("urlOrQuery", urlOrQuery) }
+                "openInBrowser" to buildJsonObject { put("url", urlOrQuery) }
             }
             com.example.tools.AssistantIntent.CONNECT_COMPOSIO_APP -> {
                 val appName = intentResult.target?.takeIf { it.isNotBlank() } ?: "all"
@@ -2185,6 +2378,10 @@ PHONE TOOLS (SILENT & NATURAL):
     fun sendProactiveTurn(prompt: String): Boolean {
         val ws = webSocket ?: return false
         if (!isSetupComplete) return false
+        if (hasPendingToolCall()) {
+            RafelLogger.logDiagnostic("sendProactiveTurn gated: pending toolResponse in flight")
+            return false
+        }
         val newGen = currentGenerationId.incrementAndGet()
         modelTurnChunkCount.set(0)
         modelTurnTotalAudioBytes.set(0L)
@@ -2228,6 +2425,7 @@ PHONE TOOLS (SILENT & NATURAL):
     fun sendAudioData(pcmData: ShortArray, length: Int) {
         val ws = webSocket ?: return
         if (!isSetupComplete) return
+        if (hasPendingToolCall()) return
 
         if (activeTurnStartTime == 0L) {
             activeTurnStartTime = System.currentTimeMillis()
@@ -2254,6 +2452,10 @@ PHONE TOOLS (SILENT & NATURAL):
     fun sendImageFrame(base64Jpeg: String) {
         val ws = webSocket ?: return
         if (!isSetupComplete) return
+        if (hasPendingToolCall()) {
+            RafelLogger.logDiagnostic("sendImageFrame gated: pending toolResponse in flight")
+            return
+        }
         try {
             val jsonString = buildJsonObject {
                 putJsonObject("realtimeInput") {
@@ -2285,6 +2487,10 @@ PHONE TOOLS (SILENT & NATURAL):
         val ws = webSocket ?: return
         if (!isSetupComplete) {
             RafelLogger.logDiagnostic("sendTurnComplete deferred: setup not complete yet")
+            return
+        }
+        if (hasPendingToolCall()) {
+            RafelLogger.logDiagnostic("sendTurnComplete gated: pending toolResponse in flight")
             return
         }
 
@@ -2462,7 +2668,11 @@ PHONE TOOLS (SILENT & NATURAL):
     @Synchronized
     fun stopSession() {
         currentSessionId.incrementAndGet()
+        cancelConnectWatchdog()
         cancelWatchdog()
+        pendingToolCallCount.set(0)
+        cancelledToolCallIds.clear()
+        postSetupReconnectCount.set(0)
         try {
             webSocket?.close(1000, "User stopped")
         } catch (e: Exception) {}

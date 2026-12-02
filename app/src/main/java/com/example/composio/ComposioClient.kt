@@ -155,59 +155,137 @@ class ComposioClient(
         }
     }
 
+    private fun findExistingAuthConfigId(apiKey: String, slug: String): String? {
+        val listRequest = Request.Builder()
+            .url("${normalizedBaseUrl()}/auth_configs?toolkit_slug=${urlEncode(slug)}")
+            .header("x-api-key", apiKey)
+            .header("Accept", "application/json")
+            .get()
+            .build()
+
+        return runCatching {
+            val root = executeJsonRequest(listRequest)
+            val items = extractItemsArray(root)
+            items.firstNotNullOfOrNull { elem ->
+                val obj = elem as? JsonObject ?: return@firstNotNullOfOrNull null
+                val itemSlug = obj["toolkit"]?.jsonObject?.get("slug")?.jsonPrimitive?.content
+                    ?: obj["toolkit_slug"]?.jsonPrimitive?.content
+                if (itemSlug != null && !itemSlug.equals(slug, ignoreCase = true)) {
+                    return@firstNotNullOfOrNull null
+                }
+                obj["id"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+            }
+        }.getOrNull()
+    }
+
+    private fun createManagedAuthConfigId(apiKey: String, slug: String): String {
+        val payload = buildJsonObject {
+            putJsonObject("toolkit") {
+                put("slug", slug)
+            }
+            putJsonObject("auth_config") {
+                put("type", "use_composio_managed_auth")
+            }
+        }
+        val createRequest = Request.Builder()
+            .url("${normalizedBaseUrl()}/auth_configs")
+            .header("x-api-key", apiKey)
+            .header("Accept", "application/json")
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        val createdRoot = executeJsonRequest(createRequest)
+        return createdRoot["auth_config"]?.jsonObject?.get("id")?.jsonPrimitive?.content
+            ?: createdRoot["id"]?.jsonPrimitive?.content
+            ?: throw IllegalStateException("Composio did not return an auth_config id for '$slug'.")
+    }
+
     suspend fun findOrCreateAuthConfig(toolkitSlug: String): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val apiKey = requireApiKey()
             val slug = toolkitSlug.trim().lowercase(Locale.ROOT)
-
-            // 1. Check existing auth_configs for this toolkit first
-            val listRequest = Request.Builder()
-                .url("${normalizedBaseUrl()}/auth_configs?toolkit_slug=${urlEncode(slug)}")
-                .header("x-api-key", apiKey)
-                .header("Accept", "application/json")
-                .get()
-                .build()
-
-            val existingId = runCatching {
-                val root = executeJsonRequest(listRequest)
-                val items = extractItemsArray(root)
-                items.firstNotNullOfOrNull { elem ->
-                    val obj = elem as? JsonObject ?: return@firstNotNullOfOrNull null
-                    val itemSlug = obj["toolkit"]?.jsonObject?.get("slug")?.jsonPrimitive?.content
-                        ?: obj["toolkit_slug"]?.jsonPrimitive?.content
-                    if (itemSlug != null && !itemSlug.equals(slug, ignoreCase = true)) {
-                        return@firstNotNullOfOrNull null
-                    }
-                    obj["id"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
-                }
-            }.getOrNull()
-
-            if (!existingId.isNullOrBlank()) {
-                return@runCatching existingId
-            }
-
-            // 2. Provision a Composio-managed Auth Config automatically
-            val payload = buildJsonObject {
-                putJsonObject("toolkit") {
-                    put("slug", slug)
-                }
-                putJsonObject("auth_config") {
-                    put("type", "use_composio_managed_auth")
-                }
-            }
-            val createRequest = Request.Builder()
-                .url("${normalizedBaseUrl()}/auth_configs")
-                .header("x-api-key", apiKey)
-                .header("Accept", "application/json")
-                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-                .build()
-
-            val createdRoot = executeJsonRequest(createRequest)
-            val createdId = createdRoot["auth_config"]?.jsonObject?.get("id")?.jsonPrimitive?.content
-                ?: createdRoot["id"]?.jsonPrimitive?.content
-                ?: throw IllegalStateException("Composio did not return an auth_config id for '$slug'.")
-            createdId
+            findExistingAuthConfigId(apiKey, slug) ?: createManagedAuthConfigId(apiKey, slug)
         }
+    }
+
+    private fun linkWithAuthConfig(
+        apiKey: String,
+        slug: String,
+        authConfigId: String,
+        userId: String
+    ): ComposioConnectLinkResult {
+        val payload = buildJsonObject {
+            put("auth_config_id", authConfigId)
+            put("user_id", userId)
+        }
+        val request = Request.Builder()
+            .url("${normalizedBaseUrl()}/connected_accounts/link")
+            .header("x-api-key", apiKey)
+            .header("Accept", "application/json")
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        val root = executeJsonRequest(request)
+        return parseConnectLinkResponse(slug, root)
+    }
+
+    /**
+     * Uses Composio v3 Tool Router Sessions (`POST /tool_router/session` + `POST /tool_router/session/{id}/link`)
+     * so standard project API keys without `auth_configs` write access can still link toolkits seamlessly.
+     */
+    private fun createToolRouterSessionLink(
+        apiKey: String,
+        slug: String,
+        userId: String
+    ): ComposioConnectLinkResult {
+        val sessionPayload = buildJsonObject {
+            put("user_id", userId)
+        }
+        val sessionRequest = Request.Builder()
+            .url("${normalizedBaseUrl()}/tool_router/session")
+            .header("x-api-key", apiKey)
+            .header("Accept", "application/json")
+            .post(sessionPayload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        val sessionRoot = executeJsonRequest(sessionRequest)
+        val sessionId = sessionRoot["session_id"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+            ?: sessionRoot["id"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("Composio session did not return a session_id.")
+
+        val linkPayload = buildJsonObject {
+            put("toolkit", slug)
+        }
+        val linkRequest = Request.Builder()
+            .url("${normalizedBaseUrl()}/tool_router/session/${urlEncode(sessionId)}/link")
+            .header("x-api-key", apiKey)
+            .header("Accept", "application/json")
+            .post(linkPayload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        val linkRoot = executeJsonRequest(linkRequest)
+        return parseConnectLinkResponse(slug, linkRoot)
+    }
+
+    private fun parseConnectLinkResponse(slug: String, root: JsonObject): ComposioConnectLinkResult {
+        val redirectUrl = root["redirect_url"]?.jsonPrimitive?.content
+            ?: root["redirectUrl"]?.jsonPrimitive?.content
+            ?: root["link_url"]?.jsonPrimitive?.content
+            ?: throw IllegalStateException("Composio did not return a redirect_url for '$slug'.")
+        if (!isValidRedirectUrl(redirectUrl)) {
+            throw SecurityException("Rejected unsafe redirect URL returned for '$slug'.")
+        }
+        val connectedAccountId = root["connected_account_id"]?.jsonPrimitive?.content
+            ?: root["connectedAccountId"]?.jsonPrimitive?.content
+            ?: root["id"]?.jsonPrimitive?.content
+        val expiresAt = root["expires_at"]?.jsonPrimitive?.content
+
+        return ComposioConnectLinkResult(
+            toolkitSlug = slug,
+            redirectUrl = redirectUrl,
+            connectedAccountId = connectedAccountId,
+            expiresAt = expiresAt
+        )
     }
 
     suspend fun createConnectLink(
@@ -217,36 +295,36 @@ class ComposioClient(
         runCatching {
             val apiKey = requireApiKey()
             val slug = toolkitSlug.trim().lowercase(Locale.ROOT)
-            val authConfigId = findOrCreateAuthConfig(slug).getOrThrow()
 
-            val payload = buildJsonObject {
-                put("auth_config_id", authConfigId)
-                put("user_id", userId)
+            // Tier 1: Use an already configured Auth Config (only requires read access to auth_configs)
+            val existingAuthConfigId = findExistingAuthConfigId(apiKey, slug)
+            if (!existingAuthConfigId.isNullOrBlank()) {
+                return@runCatching linkWithAuthConfig(apiKey, slug, existingAuthConfigId, userId)
             }
-            val request = Request.Builder()
-                .url("${normalizedBaseUrl()}/connected_accounts/link")
-                .header("x-api-key", apiKey)
-                .header("Accept", "application/json")
-                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-                .build()
 
-            val root = executeJsonRequest(request)
-            val redirectUrl = root["redirect_url"]?.jsonPrimitive?.content
-                ?: root["redirectUrl"]?.jsonPrimitive?.content
-                ?: throw IllegalStateException("Composio did not return a redirect_url for '$slug'.")
-            if (!isValidRedirectUrl(redirectUrl)) {
-                throw SecurityException("Rejected unsafe redirect URL returned for '$slug'.")
+            // Tier 2: Try Tool Router Session Link (works with Composio-managed auth without auth_configs write permission)
+            val sessionAttempt = runCatching {
+                createToolRouterSessionLink(apiKey, slug, userId)
             }
-            val connectedAccountId = root["connected_account_id"]?.jsonPrimitive?.content
-                ?: root["connectedAccountId"]?.jsonPrimitive?.content
-            val expiresAt = root["expires_at"]?.jsonPrimitive?.content
+            if (sessionAttempt.isSuccess) {
+                return@runCatching sessionAttempt.getOrThrow()
+            }
 
-            ComposioConnectLinkResult(
-                toolkitSlug = slug,
-                redirectUrl = redirectUrl,
-                connectedAccountId = connectedAccountId,
-                expiresAt = expiresAt
-            )
+            // Tier 3: Fall back to creating a managed Auth Config (for full-access API keys)
+            try {
+                val createdAuthConfigId = createManagedAuthConfigId(apiKey, slug)
+                linkWithAuthConfig(apiKey, slug, createdAuthConfigId, userId)
+            } catch (e: Exception) {
+                val msg = e.message.orEmpty()
+                if (msg.contains("403") || msg.contains("InsufficientPermissions", ignoreCase = true)) {
+                    throw IllegalStateException(
+                        "Is Composio API key mein full permissions nahi hain (auth_configs write access missing). " +
+                            "Composio Dashboard -> Settings -> API Keys mein Full-Access key banakar yahan 'Change' par save karo, " +
+                            "ya Dashboard -> Auth Configs mein '${slug}' add kar do."
+                    )
+                }
+                throw e
+            }
         }
     }
 

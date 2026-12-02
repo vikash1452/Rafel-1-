@@ -132,9 +132,11 @@ class RafelConversationManagerTest {
             )
 
             var executed = false
-            for (attempt in 0 until 40) {
+            for (attempt in 0 until 60) {
                 val traceLogs = org.robolectric.shadows.ShadowLog.getLogsForTag("RAFEL_MESSAGE_TRACE")
-                if (traceLogs.any { it.msg.contains("Stage 8: Tool $expectedTool execution result") }) {
+                val hasTrace = traceLogs.any { it.msg.contains("Stage 8: Tool $expectedTool execution result") }
+                val hasReply = conversationManager.messages.value.size >= initialCount + 2
+                if (hasTrace && hasReply) {
                     executed = true
                     break
                 }

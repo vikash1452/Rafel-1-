@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -351,45 +352,56 @@ class RafelConversationManager private constructor(private val appContext: Conte
 
                 val enableSearchGrounding = VoiceConfig.isGoogleSearchGroundingEnabled(appContext) &&
                     manager.healthMonitor.isOnline.value
-                val responseResult = if (geminiTextClientOverride == null &&
-                    manager.cloudInferenceEnabled.value &&
-                    manager.healthMonitor.isOnline.value &&
-                    (effectiveKey.isNotBlank() || com.example.ai.security.GeminiSecureGateway.isBackendProxyOperational())
-                ) {
-                    val sseResult = textClient.generateStreamingResponseWithFailover(
-                        apiKey = effectiveKey,
-                        recentHistory = history,
-                        newPrompt = clean,
-                        relevantMemorySummary = relevantMemPrompt,
-                        enableSearchGrounding = enableSearchGrounding,
-                        activeRulesPrompt = activeRulesPrompt,
-                        onPartialChunk = { delta ->
-                            if (delta.isNotEmpty()) {
-                                streamBuffer.append(delta)
-                                val currentDraft = VoiceBehaviorSettings.sanitizeForNaturalDelivery(streamBuffer.toString())
-                                if (currentDraft.isNotBlank()) {
-                                    if (!streamingBubbleCreated) {
-                                        streamingBubbleCreated = true
-                                        _isThinking.value = false
-                                        appendMessage(
-                                            UnifiedMessage(
-                                                id = streamingMsgId,
-                                                type = UnifiedMessageType.RAFEL_TEXT,
-                                                text = currentDraft,
-                                                timestamp = System.currentTimeMillis()
+                val responseResult = withTimeoutOrNull(25000L) {
+                    if (geminiTextClientOverride == null &&
+                        manager.cloudInferenceEnabled.value &&
+                        manager.healthMonitor.isOnline.value &&
+                        (effectiveKey.isNotBlank() || com.example.ai.security.GeminiSecureGateway.isBackendProxyOperational())
+                    ) {
+                        val sseResult = textClient.generateStreamingResponseWithFailover(
+                            apiKey = effectiveKey,
+                            recentHistory = history,
+                            newPrompt = clean,
+                            relevantMemorySummary = relevantMemPrompt,
+                            enableSearchGrounding = enableSearchGrounding,
+                            activeRulesPrompt = activeRulesPrompt,
+                            onPartialChunk = { delta ->
+                                if (delta.isNotEmpty()) {
+                                    streamBuffer.append(delta)
+                                    val currentDraft = VoiceBehaviorSettings.sanitizeForNaturalDelivery(streamBuffer.toString())
+                                    if (currentDraft.isNotBlank()) {
+                                        if (!streamingBubbleCreated) {
+                                            streamingBubbleCreated = true
+                                            _isThinking.value = false
+                                            appendMessage(
+                                                UnifiedMessage(
+                                                    id = streamingMsgId,
+                                                    type = UnifiedMessageType.RAFEL_TEXT,
+                                                    text = currentDraft,
+                                                    timestamp = System.currentTimeMillis()
+                                                )
                                             )
-                                        )
-                                    } else {
-                                        updateMessageTextById(streamingMsgId, currentDraft)
+                                        } else {
+                                            updateMessageTextById(streamingMsgId, currentDraft)
+                                        }
                                     }
                                 }
                             }
+                        )
+                        if (sseResult.isSuccess || streamingBubbleCreated) {
+                            sseResult
+                        } else {
+                            // Graceful non-streaming fallback if SSE stream fails before first token
+                            textClient.generateResponse(
+                                apiKey = effectiveKey,
+                                recentHistory = history,
+                                newPrompt = clean,
+                                relevantMemorySummary = relevantMemPrompt,
+                                enableSearchGrounding = enableSearchGrounding,
+                                activeRulesPrompt = activeRulesPrompt
+                            )
                         }
-                    )
-                    if (sseResult.isSuccess || streamingBubbleCreated) {
-                        sseResult
                     } else {
-                        // Graceful non-streaming fallback if SSE stream fails before first token
                         textClient.generateResponse(
                             apiKey = effectiveKey,
                             recentHistory = history,
@@ -399,16 +411,7 @@ class RafelConversationManager private constructor(private val appContext: Conte
                             activeRulesPrompt = activeRulesPrompt
                         )
                     }
-                } else {
-                    textClient.generateResponse(
-                        apiKey = effectiveKey,
-                        recentHistory = history,
-                        newPrompt = clean,
-                        relevantMemorySummary = relevantMemPrompt,
-                        enableSearchGrounding = enableSearchGrounding,
-                        activeRulesPrompt = activeRulesPrompt
-                    )
-                }
+                } ?: Result.failure(java.util.concurrent.TimeoutException("Cloud generation timed out after 25000ms"))
 
                 if (responseResult.isSuccess) {
                     val rawReply = responseResult.getOrNull().orEmpty()
@@ -495,12 +498,14 @@ class RafelConversationManager private constructor(private val appContext: Conte
         val relevantMap = memoryManager.getRelevantMemories(clean, recentTopic)
 
         val rawReply = if (effectiveKey.isNotBlank() && manager.healthMonitor.isOnline.value && manager.cloudInferenceEnabled.value) {
-            val res = resolveTextClient().generateResponse(
-                apiKey = effectiveKey,
-                recentHistory = history,
-                newPrompt = clean,
-                relevantMemorySummary = relevantMemPrompt
-            )
+            val res = withTimeoutOrNull(25000L) {
+                resolveTextClient().generateResponse(
+                    apiKey = effectiveKey,
+                    recentHistory = history,
+                    newPrompt = clean,
+                    relevantMemorySummary = relevantMemPrompt
+                )
+            } ?: Result.failure(java.util.concurrent.TimeoutException("Cloud generation timed out after 25000ms"))
             val cloudText = res.getOrNull()
             if (!cloudText.isNullOrBlank()) {
                 cloudText
@@ -552,12 +557,14 @@ class RafelConversationManager private constructor(private val appContext: Conte
         val relevantMemPrompt = memoryManager.formatRelevantMemoryPrompt(lastUserText, recentTopic)
 
         val rawReply = if (effectiveKey.isNotBlank() && manager.healthMonitor.isOnline.value && manager.cloudInferenceEnabled.value) {
-            val res = resolveTextClient().generateResponse(
-                apiKey = effectiveKey,
-                recentHistory = history,
-                newPrompt = proactivePrompt,
-                relevantMemorySummary = relevantMemPrompt
-            )
+            val res = withTimeoutOrNull(25000L) {
+                resolveTextClient().generateResponse(
+                    apiKey = effectiveKey,
+                    recentHistory = history,
+                    newPrompt = proactivePrompt,
+                    relevantMemorySummary = relevantMemPrompt
+                )
+            } ?: Result.failure(java.util.concurrent.TimeoutException("Proactive cloud generation timed out after 25000ms"))
             val cloudText = res.getOrNull()
             if (!cloudText.isNullOrBlank()) {
                 cloudText
@@ -651,12 +658,14 @@ class RafelConversationManager private constructor(private val appContext: Conte
                 liveMgr.sendImageFrame(frameBase64)
             }
             val effectiveKey = aiModelManager.resolveEffectiveApiKey()
-            val visionRes = resolveTextClient().generateMultimodalResponse(
-                apiKey = effectiveKey,
-                prompt = transcript,
-                base64Jpeg = frameBase64,
-                relevantMemorySummary = memoryManager.formatRelevantMemoryPrompt(transcript, "")
-            )
+            val visionRes = withTimeoutOrNull(25000L) {
+                resolveTextClient().generateMultimodalResponse(
+                    apiKey = effectiveKey,
+                    prompt = transcript,
+                    base64Jpeg = frameBase64,
+                    relevantMemorySummary = memoryManager.formatRelevantMemoryPrompt(transcript, "")
+                )
+            } ?: Result.failure(java.util.concurrent.TimeoutException("Vision cloud generation timed out after 25000ms"))
             val reply = visionRes.getOrNull()?.takeIf { it.isNotBlank() }
                 ?: "Camera snapshot capture ho gaya hai, lekin live visual analysis ke liye internet aur Gemini API key chahiye."
             addRafelTextMessage(reply)
@@ -679,11 +688,13 @@ class RafelConversationManager private constructor(private val appContext: Conte
                 else -> null
             }
             if (instruction != null && effectiveKey.isNotBlank() && aiModelManager.healthMonitor.isOnline.value) {
-                val res = resolveTextClient().generateResponse(
-                    apiKey = effectiveKey,
-                    recentHistory = emptyList(),
-                    newPrompt = instruction
-                )
+                val res = withTimeoutOrNull(25000L) {
+                    resolveTextClient().generateResponse(
+                        apiKey = effectiveKey,
+                        recentHistory = emptyList(),
+                        newPrompt = instruction
+                    )
+                } ?: Result.failure(java.util.concurrent.TimeoutException("Clipboard transform timed out after 25000ms"))
                 val transformed = res.getOrNull()?.trim()
                 if (!transformed.isNullOrBlank()) {
                     addRafelTextMessage(transformed)

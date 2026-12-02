@@ -119,7 +119,7 @@ object AssistantIntentRouter {
     )
 
     private val GREETING_ACTION_GUARD_WORDS = listOf(
-        "call", "phone", "dial", "whatsapp", "open", "kholo", "search", "bhejo", "likho", "chalao",
+        "call", "phone", "dial", "whatsapp", "whatapp", "watsapp", "whatsap", "open", "kholo", "search", "bhejo", "likho", "chalao",
         "alarm", "timer", "reminder", "note", "notes", "bluetooth", "wifi", "dnd", "silent",
         "hotspot", "battery", "storage", "scroll", "pause", "resume", "next", "previous",
         "camera", "briefing", "schedule", "routine", "driving", "clipboard", "kharch", "expense",
@@ -593,6 +593,8 @@ object AssistantIntentRouter {
         return clean
             .replace(Regex("\\bwhat\\s+s\\s+app\\b"), "whatsapp")
             .replace(Regex("\\bwhats\\s+app\\b"), "whatsapp")
+            .replace(Regex("\\bwhat\\s+app\\b"), "whatsapp")
+            .replace(Regex("\\b(?:whatapp|watsapp|whatsap|whtsapp|whatssapp)\\b"), "whatsapp")
             .replace("व्हाट्स ऐप", "व्हाट्सएप")
             .replace("व्हाट्सऐप", "व्हाट्सएप")
             .replace("वॉट्सऐप", "व्हाट्सएप")
@@ -602,6 +604,7 @@ object AssistantIntentRouter {
     private fun normalizeYouTubeText(clean: String): String {
         return clean
             .replace(Regex("\\byou\\s+tube\\b"), "youtube")
+            .replace(Regex("\\b(?:youtobe|utube|youtuve|yootube)\\b"), "youtube")
             .replace("यू ट्यूब", "यूट्यूब")
     }
 
@@ -630,9 +633,11 @@ object AssistantIntentRouter {
         val hiVerbs = "(?:bhejo|bhej do|bhej de|karo|kar do|likho|likh do|likh de|bol do|bol de|bolo|send karo|send kar do|send|likh kar bhejo)"
         val devVerbs = "(?:भेजो|भेज दो|भेज दे|लिखो|लिख दो|लिख दे|करो|कर दो|बोलो|बोल दो|बोल दे|सेंड करो)"
         val waGroup = "(?:व्हाट्सएप|whatsapp)"
+        val waBridge = "(?:par|pe|me|mein|khol\\s+ke|kholke|kholkar|khol\\s+kar|open\\s+karke|open\\s+kar\\s+ke)"
+        val devWaBridge = "(?:पर|पे|में|खोल\\s+के|खोलकर|खोल\\s+कर|ओपन\\s+करके|ओपन\\s+कर\\s+के)"
 
-        // Hinglish: "whatsapp [par/me/mein/pe] message/msg karo/bhejo <target> ko [ki] <msg>"
-        val hiMsgBeforeTargetKo = Regex("^whatsapp\\s+(?:(?:par|pe|me|mein)\\s+)?(?:message|msg)\\s+$hiVerbs\\s+([$TARGET_CHARS]+?)\\s+ko(?:\\s+(?:ki\\s+|saying\\s+)?(.+))?$")
+        // Hinglish: "whatsapp [par/me/mein/pe/khol ke] message/msg karo/bhejo <target> ko [ki] <msg>"
+        val hiMsgBeforeTargetKo = Regex("^whatsapp\\s+(?:$waBridge\\s+)?(?:message|msg)\\s+$hiVerbs\\s+([$TARGET_CHARS]+?)\\s+ko(?:\\s+(?:ki\\s+|saying\\s+)?(.+))?$")
         hiMsgBeforeTargetKo.find(waClean)?.let {
             target = it.groupValues[1].trim()
             if (it.groupValues.size > 2 && it.groupValues[2].isNotBlank()) {
@@ -640,17 +645,17 @@ object AssistantIntentRouter {
             }
         }
 
-        // Hinglish: "whatsapp [par/me/mein/pe] message/msg karo/bhejo <target>" (without trailing "ko")
+        // Hinglish: "whatsapp [par/me/mein/pe/khol ke] message/msg karo/bhejo <target>" (without trailing "ko")
         if (target == null) {
-            val hiMsgBeforeTargetNoKo = Regex("^whatsapp\\s+(?:(?:par|pe|me|mein)\\s+)?(?:message|msg)\\s+$hiVerbs\\s+([$TARGET_CHARS]+)$")
+            val hiMsgBeforeTargetNoKo = Regex("^whatsapp\\s+(?:$waBridge\\s+)?(?:message|msg)\\s+$hiVerbs\\s+([$TARGET_CHARS]+)$")
             hiMsgBeforeTargetNoKo.find(waClean)?.let {
                 target = it.groupValues[1].trim()
             }
         }
 
-        // Hinglish: "whatsapp par/me/mein/pe <target> ko [message/msg] bhejo/likho/bol do/karo [ki] <msg>"
+        // Hinglish: "whatsapp par/me/mein/pe/khol ke <target> ko [message/msg] bhejo/likho/bol do/karo [ki] <msg>"
         if (target == null) {
-            val hiPattern2 = Regex("^whatsapp\\s+(?:par|me|mein|pe)\\s+([$TARGET_CHARS]+?)\\s+ko\\s+(?:(?:message|msg)\\s+)?$hiVerbs(?:\\s+(?:ki\\s+|saying\\s+)?(.+))?$")
+            val hiPattern2 = Regex("^whatsapp\\s+$waBridge\\s+([$TARGET_CHARS]+?)\\s+ko\\s+(?:(?:message|msg)\\s+)?$hiVerbs(?:\\s+(?:ki\\s+|saying\\s+)?(.+))?$")
             hiPattern2.find(waClean)?.let {
                 target = it.groupValues[1].trim()
                 if (it.groupValues.size > 2 && it.groupValues[2].isNotBlank()) {
@@ -659,9 +664,9 @@ object AssistantIntentRouter {
             }
         }
 
-        // Hinglish: "whatsapp par/me/mein/pe <target> ko <msg> [message] bhejo/likho/bol do"
+        // Hinglish: "whatsapp par/me/mein/pe/khol ke <target> ko <msg> [message] bhejo/likho/bol do"
         if (target == null) {
-            val hiPattern2MsgBeforeVerb = Regex("^whatsapp\\s+(?:par|me|mein|pe)\\s+([$TARGET_CHARS]+?)\\s+ko\\s+(.+?)\\s+(?:(?:message|msg)\\s+)?$hiVerbs$")
+            val hiPattern2MsgBeforeVerb = Regex("^whatsapp\\s+$waBridge\\s+([$TARGET_CHARS]+?)\\s+ko\\s+(.+?)\\s+(?:(?:message|msg)\\s+)?$hiVerbs$")
             hiPattern2MsgBeforeVerb.find(waClean)?.let {
                 target = it.groupValues[1].trim()
                 val candidateMsg = it.groupValues[2].trim()
@@ -671,9 +676,9 @@ object AssistantIntentRouter {
             }
         }
 
-        // Devanagari: "व्हाट्सएप पर/पे/में <target> को [मैसेज] भेजो/भेज दो/लिखो/बोल दो [कि <msg>]"
+        // Devanagari: "व्हाट्सएप पर/पे/में/खोल के <target> को [मैसेज] भेजो/भेज दो/लिखो/बोल दो [कि <msg>]"
         if (target == null) {
-            val devPattern3 = Regex("^$waGroup\\s+(?:पर|पे|में)\\s+([$TARGET_CHARS]+?)\\s+को\\s+(?:(?:मैसेज|संदेश|message)\\s+)?$devVerbs(?:\\s+(?:कि\\s+)?(.+))?$")
+            val devPattern3 = Regex("^$waGroup\\s+$devWaBridge\\s+([$TARGET_CHARS]+?)\\s+को\\s+(?:(?:मैसेज|संदेश|message)\\s+)?$devVerbs(?:\\s+(?:कि\\s+)?(.+))?$")
             devPattern3.find(waClean)?.let {
                 target = it.groupValues[1].trim()
                 if (it.groupValues.size > 2 && it.groupValues[2].isNotBlank()) {
@@ -682,9 +687,9 @@ object AssistantIntentRouter {
             }
         }
 
-        // Devanagari: "व्हाट्सएप पर/पे/में <target> को <msg> [मैसेज] भेजो/लिखो/बोल दो"
+        // Devanagari: "व्हाट्सएप पर/पे/में/खोल के <target> को <msg> [मैसेज] भेजो/लिखो/बोल दो"
         if (target == null) {
-            val devPattern4 = Regex("^$waGroup\\s+(?:पर|पे|में)\\s+([$TARGET_CHARS]+?)\\s+को\\s+(.+?)\\s+(?:(?:मैसेज|संदेश|message)\\s+)?$devVerbs$")
+            val devPattern4 = Regex("^$waGroup\\s+$devWaBridge\\s+([$TARGET_CHARS]+?)\\s+को\\s+(.+?)\\s+(?:(?:मैसेज|संदेश|message)\\s+)?$devVerbs$")
             devPattern4.find(waClean)?.let {
                 target = it.groupValues[1].trim()
                 val candidateMsg = it.groupValues[2].trim()
@@ -696,11 +701,24 @@ object AssistantIntentRouter {
 
         // Devanagari: "व्हाट्सएप में मैसेज करो/भेजो <target> को [कि <msg>]"
         if (target == null) {
-            val devMsgBeforeTarget = Regex("^$waGroup\\s+(?:(?:पर|पे|में)\\s+)?(?:मैसेज|संदेश|message)\\s+$devVerbs\\s+([$TARGET_CHARS]+?)\\s+को(?:\\s+(?:कि\\s+)?(.+))?$")
+            val devMsgBeforeTarget = Regex("^$waGroup\\s+(?:$devWaBridge\\s+)?(?:मैसेज|संदेश|message)\\s+$devVerbs\\s+([$TARGET_CHARS]+?)\\s+को(?:\\s+(?:कि\\s+)?(.+))?$")
             devMsgBeforeTarget.find(waClean)?.let {
                 target = it.groupValues[1].trim()
                 if (it.groupValues.size > 2 && it.groupValues[2].isNotBlank()) {
                     message = it.groupValues[2].trim()
+                }
+            }
+        }
+
+        // English: "send <msg> to <target> on whatsapp"
+        if (target == null) {
+            val enMsgFirst = Regex("^(?:send|write)\\s+(?!a\\s+whatsapp\\b)(?!an?\\s+(?:message|msg|text)\\s+to\\b)(.+?)\\s+to\\s+([$TARGET_CHARS]+?)\\s+(?:on|in|via)\\s+whatsapp(?:\\s+please)?$")
+            enMsgFirst.find(waClean)?.let {
+                val candidateMsg = it.groupValues[1].trim()
+                val candidateTarget = it.groupValues[2].trim()
+                if (candidateMsg.isNotBlank() && candidateTarget.isNotBlank()) {
+                    target = candidateTarget
+                    message = candidateMsg
                 }
             }
         }
@@ -1044,6 +1062,21 @@ object AssistantIntentRouter {
                 .find(ytClean)?.let { query = it.groupValues[1].trim() }
         }
 
+        // Hinglish/Devanagari direct query: "youtube par/pe/me/mein/on/in <query>" (without needing explicit trailing verb)
+        if (query.isNullOrBlank()) {
+            Regex("^$ytGroup\\s+(?:par|pe|me|mein|on|in|पर|पे|में)\\s+(.+)$")
+                .find(ytClean)?.let {
+                    val candidate = it.groupValues[1].trim()
+                    if (candidate !in listOf(
+                            "kholo", "khol", "khol do", "open", "open karo", "launch", "launch karo",
+                            "start", "start karo", "chalu", "chalu karo", "chalao", "खोलो", "खोल दो", "चलाओ"
+                        )
+                    ) {
+                        query = candidate
+                    }
+                }
+        }
+
         val q = query?.trim()
         if (!q.isNullOrBlank() && q !in listOf("youtube", "yt", "यूट्यूब", "kholo", "खोलो", "open", "launch")) {
             return SemanticIntentResult(
@@ -1155,10 +1188,16 @@ object AssistantIntentRouter {
                 }
         }
 
+        val hasWhatsAppMsgCompound = (normalized.contains("whatsapp") || normalized.contains("whatapp") ||
+            normalized.contains("watsapp") || normalized.contains("whatsap") || normalized.contains("व्हाट्स")) &&
+            listOf("bhejo", "likho", "message", "msg", "send", "भेजो", "लिखो", "मैसेज").any { normalized.contains(it) }
+        if (hasWhatsAppMsgCompound) return null
+
         if (!appName.isNullOrBlank()) {
             val cleanApp = appName!!
                 .replace(Regex("(?i)\\bwhat\\s+s\\s+app\\b"), "whatsapp")
                 .replace(Regex("(?i)\\bwhats\\s+app\\b"), "whatsapp")
+                .replace(Regex("(?i)\\b(?:whatapp|watsapp|whatsap|whtsapp)\\b"), "whatsapp")
                 .replace("व्हाट्स ऐप", "व्हाट्सऐप")
                 .replace("वॉट्स ऐप", "व्हाट्सऐप")
                 .replace("व्हाट्स एप", "व्हाट्सऐप")
@@ -1170,11 +1209,11 @@ object AssistantIntentRouter {
                 .ifBlank { appName!! }
             if (cleanApp.isNotBlank() && !isGreetingWord(cleanApp)) {
                 val canonicalTarget = when (cleanApp.lowercase(Locale.ROOT)) {
-                    "whatsapp", "wa", "whats app", "what s app", "watsapp", "whatsap", "whatsapp business",
+                    "whatsapp", "wa", "whats app", "what s app", "whatapp", "watsapp", "whatsap", "whatsapp business",
                     "व्हाट्सएप", "व्हाट्सऐप", "वॉट्सऐप", "वॉट्सएप", "वाट्सएप", "वाट्सऐप",
                     "व्हाट्सअप", "व्हाट्स ऐप", "वॉट्स ऐप", "व्हाट्स एप" -> "WhatsApp"
                     "instagram", "insta", "ig", "इंस्टाग्राम", "इंस्टा", "इन्स्टा" -> "Instagram"
-                    "youtube", "you tube", "yt", "यूट्यूब", "यू ट्यूब" -> "YouTube"
+                    "youtube", "you tube", "youtobe", "utube", "youtuve", "yootube", "yt", "यूट्यूब", "यू ट्यूब" -> "YouTube"
                     "telegram", "टेलीग्राम" -> "Telegram"
                     "messenger", "मैसेंजर" -> "Messenger"
                     "settings", "setting", "सेटिंग्स", "सेटिंग" -> "Settings"

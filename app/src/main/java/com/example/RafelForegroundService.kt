@@ -352,16 +352,28 @@ class RafelForegroundService : Service() {
 
                 if (!isSpeaking && _currentState.value != RafelVoiceState.AI_SPEAKING) {
                     if (liveSessionManager.isConnected()) {
-                        if (::proactiveManager.isInitialized) {
-                            proactiveManager.onUserSpeechFinished(
-                                isAiSpeaking = true,
-                                isSessionConnected = true,
-                                isMicMuted = _isMicMuted.value
-                            )
+                        val turnAudioBytes = liveSessionManager.getCurrentTurnAudioBytes()
+                        val hasPendingTools = liveSessionManager.hasPendingToolCall()
+                        if (hasPendingTools || turnAudioBytes < 2560L) {
+                            RafelLogger.logDiagnostic("Skipping sendTurnComplete (bytes=$turnAudioBytes, pendingTools=$hasPendingTools)")
+                            liveSessionManager.onTurnAudioEnd()
+                            if (!hasPendingTools) {
+                                updateVoiceState(if (_isMicMuted.value) RafelVoiceState.MIC_OFF else RafelVoiceState.LISTENING)
+                            } else {
+                                updateVoiceState(RafelVoiceState.WAITING_FOR_AI)
+                            }
+                        } else {
+                            if (::proactiveManager.isInitialized) {
+                                proactiveManager.onUserSpeechFinished(
+                                    isAiSpeaking = true,
+                                    isSessionConnected = true,
+                                    isMicMuted = _isMicMuted.value
+                                )
+                            }
+                            liveSessionManager.onUserSpeechFinished()
+                            playbackManager.prepareForPlayback()
+                            updateVoiceState(RafelVoiceState.WAITING_FOR_AI)
                         }
-                        liveSessionManager.onUserSpeechFinished()
-                        playbackManager.prepareForPlayback()
-                        updateVoiceState(RafelVoiceState.WAITING_FOR_AI)
                     } else {
                         RafelLogger.logDiagnostic("Speech ended but Gemini Live is disconnected.")
                         liveSessionManager.onTurnAudioEnd()
@@ -404,7 +416,8 @@ class RafelForegroundService : Service() {
             onAudioChunkRead = { buffer, length ->
                 val isSpeaking = _currentState.value == RafelVoiceState.AI_SPEAKING ||
                         playbackManager.isSpeaking()
-                val isWaiting = _currentState.value == RafelVoiceState.WAITING_FOR_AI
+                val isWaiting = _currentState.value == RafelVoiceState.WAITING_FOR_AI &&
+                        liveSessionManager.isConnected()
                 vadEngine.processFrame(buffer, length, isSpeaking, isWaiting)
             },
             onError = { errorMsg ->
@@ -486,9 +499,15 @@ class RafelForegroundService : Service() {
         return (::liveSessionManager.isInitialized && liveSessionManager.isConnected()) || isOfflineOrFallback
     }
 
+    private var interruptedRestoreJob: kotlinx.coroutines.Job? = null
+
     private fun updateVoiceState(newState: RafelVoiceState) {
         val oldState = _currentState.value
         if (oldState != newState) {
+            if (newState != RafelVoiceState.INTERRUPTED) {
+                interruptedRestoreJob?.cancel()
+                interruptedRestoreJob = null
+            }
             if (oldState == RafelVoiceState.WAITING_FOR_AI) {
                 android.util.Log.i("RAFEL-STATE", "[STATE] THINKING_EXIT")
             }
@@ -503,6 +522,18 @@ class RafelForegroundService : Service() {
             }
 
             _currentState.value = newState
+            if (newState == RafelVoiceState.INTERRUPTED) {
+                interruptedRestoreJob?.cancel()
+                interruptedRestoreJob = serviceScope.launch {
+                    kotlinx.coroutines.delay(150L)
+                    if (_currentState.value == RafelVoiceState.INTERRUPTED &&
+                        (!::playbackManager.isInitialized || !playbackManager.isSpeaking()) &&
+                        (!::vadEngine.isInitialized || !vadEngine.isUserSpeaking())
+                    ) {
+                        updateVoiceState(if (_isMicMuted.value) RafelVoiceState.MIC_OFF else RafelVoiceState.LISTENING)
+                    }
+                }
+            }
             if (newState == RafelVoiceState.LISTENING &&
                 ::proactiveManager.isInitialized &&
                 !proactiveManager.isScheduled() &&

@@ -111,8 +111,8 @@ class PhoneControlManager(private val context: Context) {
         }
 
         /**
-         * Background-safe Activity launcher supporting active foreground Activity priority,
-         * API 34+ BAL options, and PendingIntent fallback.
+         * Background-safe Activity launcher supporting AccessibilityService (BAL-exempt),
+         * active foreground Activity priority, API 34+ BAL options, and PendingIntent fallback.
          * Returns false immediately on ActivityNotFoundException so callers can run clean fallbacks.
          */
         fun startActivitySafe(context: Context, intent: Intent): Boolean {
@@ -120,7 +120,20 @@ class PhoneControlManager(private val context: Context) {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
             }
 
-            // 1. Prefer an active resumed foreground Activity (exempt from Android 12–15 BAL blocks)
+            // 1. Prefer active RafelAccessibilityService (BAL-exempt even when backgrounded/overlay)
+            val accService = RafelAccessibilityService.instance
+            if (accService != null) {
+                try {
+                    accService.startActivity(launchIntent)
+                    return true
+                } catch (_: android.content.ActivityNotFoundException) {
+                    return false
+                } catch (_: Exception) {
+                    // Fall through to foreground Activity / PendingIntent path
+                }
+            }
+
+            // 2. Prefer an active resumed foreground Activity (exempt from Android 12–15 BAL blocks)
             val foregroundActivity = com.example.MainActivity.getForegroundActivity()
             if (foregroundActivity != null) {
                 try {
@@ -133,7 +146,7 @@ class PhoneControlManager(private val context: Context) {
                 }
             }
 
-            // 2. If caller passed an Activity context directly, use it
+            // 3. If caller passed an Activity context directly, use it
             if (context is android.app.Activity && !context.isFinishing && !context.isDestroyed) {
                 try {
                     context.startActivity(launchIntent)
@@ -145,7 +158,7 @@ class PhoneControlManager(private val context: Context) {
                 }
             }
 
-            // 3. Background / Foreground-Service / Overlay launch path with API 34+ BAL options + PendingIntent fallback
+            // 4. Background / Foreground-Service launch path with API 34+ PendingIntent BAL opts + context fallback
             return try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                     val opts = ActivityOptions.makeBasic().apply {
@@ -154,20 +167,22 @@ class PhoneControlManager(private val context: Context) {
                         )
                     }
                     try {
-                        context.startActivity(launchIntent, opts.toBundle())
+                        val pi = PendingIntent.getActivity(
+                            context,
+                            (System.currentTimeMillis() and 0x7FFFFFFF).toInt(),
+                            launchIntent,
+                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                        )
+                        pi.send(context, 0, null, null, null, null, opts.toBundle())
                         true
                     } catch (_: android.content.ActivityNotFoundException) {
                         false
                     } catch (_: Exception) {
                         try {
-                            val pi = PendingIntent.getActivity(
-                                context,
-                                (System.currentTimeMillis() and 0x7FFFFFFF).toInt(),
-                                launchIntent,
-                                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                            )
-                            pi.send(context, 0, null, null, null, null, opts.toBundle())
+                            context.startActivity(launchIntent, opts.toBundle())
                             true
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            false
                         } catch (_: Exception) {
                             false
                         }
@@ -551,8 +566,12 @@ class PhoneControlManager(private val context: Context) {
         android.util.Log.i("RAFEL_CALL_TRACE", "Stage 5 & 6: Intent action=${intent.action}, resolvedActivity=$resolved")
 
         return try {
-            context.startActivity(intent)
-            android.util.Log.i("RAFEL_CALL_TRACE", "Stage 6 success: startActivity completed for action=${intent.action}")
+            val launched = startActivitySafe(context, intent)
+            if (!launched) {
+                android.util.Log.e("RAFEL_CALL_TRACE", "Stage 6 error: No dialer activity or BAL launch failed for action=${intent.action}")
+                return "ERROR: No dialer activity found on device to handle phone call."
+            }
+            android.util.Log.i("RAFEL_CALL_TRACE", "Stage 6 success: startActivitySafe completed for action=${intent.action}")
             if (shouldDirectCall) {
                 "CALL_INITIATED: Direct call placed to $displayName ($maskedNumber)."
             } else if (directCallRequested && (!hasCallPermission || !directCallingEnabled)) {
@@ -668,7 +687,7 @@ class PhoneControlManager(private val context: Context) {
             putExtra("sms_body", message)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(intent)
+        startActivitySafe(context, intent)
     }
 
     /**
@@ -785,7 +804,7 @@ class PhoneControlManager(private val context: Context) {
             val autoResult = RafelAccessibilityService.autoSendWhatsAppDraft(
                 targetPackage = targetPackage,
                 expectedDraft = message,
-                timeoutMs = 3200L
+                timeoutMs = 4500L
             )
             if (autoResult.status == RafelAccessibilityService.WhatsAppAutoSendStatus.SENT_VERIFIED) {
                 return@withContext "SUCCESS: Message sent on WhatsApp to $displayName."
@@ -909,6 +928,15 @@ class PhoneControlManager(private val context: Context) {
         val phoneticPattern = phoneticContactKey(namePattern)
         val phoneticWords = phoneticPattern.split(" ").filter { it.isNotEmpty() }
 
+        fun phoneDedupKey(rawPhone: String): String {
+            val digits = rawPhone.replace(Regex("[^0-9]"), "")
+            return when {
+                digits.length >= 10 -> digits.takeLast(10)
+                digits.isNotEmpty() -> digits.trimStart('0').ifEmpty { digits }
+                else -> rawPhone.trim()
+            }
+        }
+
         fun rankCandidates(candidates: List<Pair<String, String>>): List<Pair<String, String>> {
             val exactMatches = mutableListOf<Pair<String, String>>()
             val startsWithMatches = mutableListOf<Pair<String, String>>()
@@ -943,11 +971,11 @@ class PhoneControlManager(private val context: Context) {
                 }
             }
 
-            if (exactMatches.isNotEmpty()) return exactMatches.distinctBy { it.second }
-            if (crossScriptExact.isNotEmpty()) return crossScriptExact.distinctBy { it.second }
-            if (startsWithMatches.isNotEmpty()) return startsWithMatches.distinctBy { it.second }
-            if (containsMatches.isNotEmpty()) return containsMatches.distinctBy { it.second }
-            if (crossScriptPartial.isNotEmpty()) return crossScriptPartial.distinctBy { it.second }
+            if (exactMatches.isNotEmpty()) return exactMatches.distinctBy { phoneDedupKey(it.second) }
+            if (crossScriptExact.isNotEmpty()) return crossScriptExact.distinctBy { phoneDedupKey(it.second) }
+            if (startsWithMatches.isNotEmpty()) return startsWithMatches.distinctBy { phoneDedupKey(it.second) }
+            if (containsMatches.isNotEmpty()) return containsMatches.distinctBy { phoneDedupKey(it.second) }
+            if (crossScriptPartial.isNotEmpty()) return crossScriptPartial.distinctBy { phoneDedupKey(it.second) }
             return emptyList()
         }
 
@@ -1033,16 +1061,23 @@ class PhoneControlManager(private val context: Context) {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             if (startActivitySafe(context, appIntent)) {
-                "SUCCESS: Searched YouTube for '$cleanQuery'."
+                return "SUCCESS: Searched YouTube for '$cleanQuery'."
+            }
+            val appSearchIntent = Intent(Intent.ACTION_SEARCH).apply {
+                setPackage("com.google.android.youtube")
+                putExtra(android.app.SearchManager.QUERY, cleanQuery)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (startActivitySafe(context, appSearchIntent)) {
+                return "SUCCESS: Searched YouTube for '$cleanQuery'."
+            }
+            val webIntent = Intent(Intent.ACTION_VIEW, searchUri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (startActivitySafe(context, webIntent)) {
+                "SUCCESS: Opened YouTube search in browser for '$cleanQuery'."
             } else {
-                val webIntent = Intent(Intent.ACTION_VIEW, searchUri).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                if (startActivitySafe(context, webIntent)) {
-                    "SUCCESS: Opened YouTube search in browser for '$cleanQuery'."
-                } else {
-                    "ERROR: Unable to open YouTube search for '$cleanQuery'."
-                }
+                "ERROR: Unable to open YouTube search for '$cleanQuery'."
             }
         } catch (e: Exception) {
             "ERROR: Unable to search YouTube: ${e.message}"
@@ -1054,8 +1089,8 @@ class PhoneControlManager(private val context: Context) {
             val intent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(intent)
-            "Camera opened."
+            if (startActivitySafe(context, intent)) "Camera opened."
+            else "Unable to open camera."
         } catch (e: Exception) {
             "Unable to open camera: ${e.message}"
         }
@@ -1067,16 +1102,24 @@ class PhoneControlManager(private val context: Context) {
                 type = "image/*"
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(intent)
-            "Opened photo gallery."
+            if (startActivitySafe(context, intent)) {
+                "Opened photo gallery."
+            } else {
+                val fallbackIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                    type = "image/*"
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (startActivitySafe(context, fallbackIntent)) "Opened photo picker."
+                else "Unable to open gallery."
+            }
         } catch (e: Exception) {
             try {
                 val fallbackIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
                     type = "image/*"
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                context.startActivity(fallbackIntent)
-                "Opened photo picker."
+                if (startActivitySafe(context, fallbackIntent)) "Opened photo picker."
+                else "Unable to open gallery."
             } catch (e2: Exception) {
                 "Unable to open gallery: ${e2.message}"
             }
@@ -1103,8 +1146,11 @@ class PhoneControlManager(private val context: Context) {
                     putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
                 }
             }
-            context.startActivity(intent)
-            "Opened ${settingType.replaceFirstChar { it.uppercase() }} settings."
+            if (startActivitySafe(context, intent)) {
+                "Opened ${settingType.replaceFirstChar { it.uppercase() }} settings."
+            } else {
+                "Unable to open settings."
+            }
         } catch (e: Exception) {
             "Unable to open settings: ${e.message}"
         }
@@ -1173,15 +1219,17 @@ class PhoneControlManager(private val context: Context) {
                 setPackage("com.google.android.apps.maps")
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            try {
-                context.startActivity(intent)
+            if (startActivitySafe(context, intent)) {
                 "Opened Google Maps navigating to '$destination'."
-            } catch (e: Exception) {
+            } else {
                 val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/maps/search/?api=1&query=" + Uri.encode(destination))).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                context.startActivity(browserIntent)
-                "Opened Maps in browser for '$destination'."
+                if (startActivitySafe(context, browserIntent)) {
+                    "Opened Maps in browser for '$destination'."
+                } else {
+                    "Unable to open navigation."
+                }
             }
         } catch (e: Exception) {
             "Unable to open navigation: ${e.message}"
@@ -1197,8 +1245,11 @@ class PhoneControlManager(private val context: Context) {
                 putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, beginTimeMillis)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(intent)
-            "Opened calendar to create event: '$title'."
+            if (startActivitySafe(context, intent)) {
+                "Opened calendar to create event: '$title'."
+            } else {
+                "Unable to add calendar event."
+            }
         } catch (e: Exception) {
             "Unable to add calendar event: ${e.message}"
         }
@@ -1282,18 +1333,20 @@ class PhoneControlManager(private val context: Context) {
                 putExtra(Intent.EXTRA_TEXT, body)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            try {
-                context.startActivity(gmailIntent)
+            if (startActivitySafe(context, gmailIntent)) {
                 "SUCCESS: Opened Gmail compose screen for $recipientEmail with subject '$subject'. Tap Send in Gmail to deliver."
-            } catch (_: Exception) {
+            } else {
                 val fallbackIntent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:${Uri.encode(recipientEmail.trim())}")).apply {
                     putExtra(Intent.EXTRA_EMAIL, arrayOf(recipientEmail.trim()))
                     putExtra(Intent.EXTRA_SUBJECT, subject)
                     putExtra(Intent.EXTRA_TEXT, body)
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                context.startActivity(fallbackIntent)
-                "SUCCESS: Opened email composer for $recipientEmail with subject '$subject'. Tap Send in your email app."
+                if (startActivitySafe(context, fallbackIntent)) {
+                    "SUCCESS: Opened email composer for $recipientEmail with subject '$subject'. Tap Send in your email app."
+                } else {
+                    "Unable to open email composer."
+                }
             }
         } catch (e: Exception) {
             "Unable to open email composer: ${e.message}"
@@ -1378,8 +1431,7 @@ class PhoneControlManager(private val context: Context) {
                 putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            if (mediaIntent.resolveActivity(context.packageManager) != null) {
-                context.startActivity(mediaIntent)
+            if (mediaIntent.resolveActivity(context.packageManager) != null && startActivitySafe(context, mediaIntent)) {
                 "Playing '$query'."
             } else {
                 searchYouTube(query)
@@ -1413,7 +1465,9 @@ class PhoneControlManager(private val context: Context) {
                 }
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(intent)
+            if (!startActivitySafe(context, intent)) {
+                return "ERROR: No Clock app found on device to set alarm."
+            }
             val timeStr = String.format(Locale.US, "%02d:%02d", safeHour, safeMinute)
             val labelSuffix = if (!label.isNullOrBlank()) " for '${label.trim()}'" else ""
             "SUCCESS: Alarm set for $timeStr$labelSuffix."
@@ -1438,7 +1492,9 @@ class PhoneControlManager(private val context: Context) {
                 }
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(intent)
+            if (!startActivitySafe(context, intent)) {
+                return "ERROR: No Clock app found on device to set timer."
+            }
             val durationLabel = if (safeSeconds >= 60 && safeSeconds % 60 == 0) {
                 "${safeSeconds / 60} minute(s)"
             } else {
@@ -1473,7 +1529,7 @@ class PhoneControlManager(private val context: Context) {
                         val intent = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
-                        context.startActivity(intent)
+                        startActivitySafe(context, intent)
                         "PERMISSION_REQUIRED: Opened Do Not Disturb access settings. Please allow Rafel to toggle DND."
                     } catch (e: Exception) {
                         openSystemSettings("sound")
@@ -1505,7 +1561,7 @@ class PhoneControlManager(private val context: Context) {
                         val intent = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
-                        context.startActivity(intent)
+                        startActivitySafe(context, intent)
                         "PERMISSION_REQUIRED: Opened DND access settings so Rafel can enable Silent mode."
                     }
                 }
@@ -1555,8 +1611,7 @@ class PhoneControlManager(private val context: Context) {
                         val panelIntent = Intent(Settings.Panel.ACTION_WIFI).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
-                        if (panelIntent.resolveActivity(context.packageManager) != null) {
-                            context.startActivity(panelIntent)
+                        if (panelIntent.resolveActivity(context.packageManager) != null && startActivitySafe(context, panelIntent)) {
                             return "SUCCESS: Opened Wi-Fi quick control panel."
                         }
                     }
@@ -1570,8 +1625,7 @@ class PhoneControlManager(private val context: Context) {
                         setClassName("com.android.settings", "com.android.settings.TetherSettings")
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
-                    if (tetherIntent.resolveActivity(context.packageManager) != null) {
-                        context.startActivity(tetherIntent)
+                    if (tetherIntent.resolveActivity(context.packageManager) != null && startActivitySafe(context, tetherIntent)) {
                         return "SUCCESS: Opened Hotspot & Tethering settings."
                     }
                 } catch (_: Exception) {}
@@ -1579,8 +1633,11 @@ class PhoneControlManager(private val context: Context) {
                     val wirelessIntent = Intent(Settings.ACTION_WIRELESS_SETTINGS).apply {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
-                    context.startActivity(wirelessIntent)
-                    "SUCCESS: Opened Network & Hotspot settings."
+                    if (startActivitySafe(context, wirelessIntent)) {
+                        "SUCCESS: Opened Network & Hotspot settings."
+                    } else {
+                        openSystemSettings("main")
+                    }
                 } catch (e: Exception) {
                     openSystemSettings("main")
                 }

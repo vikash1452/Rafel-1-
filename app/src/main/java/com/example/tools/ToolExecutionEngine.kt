@@ -16,7 +16,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
-class ToolExecutionEngine(private val context: Context) {
+open class ToolExecutionEngine(private val context: Context) {
 
     val phoneControl = PhoneControlManager(context)
     val appLauncher = AppLauncherTool(context)
@@ -30,7 +30,7 @@ class ToolExecutionEngine(private val context: Context) {
     val composioManager = com.example.composio.ComposioManager.getInstance(context)
     private val activityHistory = com.example.memory.ActivityHistoryManager.getInstance(context)
 
-    suspend fun execute(
+    open suspend fun execute(
         name: String,
         args: JsonObject,
         turnContext: UserTurnContext?
