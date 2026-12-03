@@ -42,6 +42,7 @@ open class ToolExecutionEngine(private val context: Context) {
             val gateDecision = ToolSafetyGate.evaluate(name, args, turnContext)
             if (!gateDecision.allowed) {
                 android.util.Log.w("RAFEL_MESSAGE_TRACE", "ToolSafetyGate denied tool $name: ${gateDecision.reason}")
+                com.example.voice.RafelLiveDiagnostics.lastToolStatus.value = "DENIED ($name): ${gateDecision.reason}"
                 return@withContext gateDecision.reason
             }
 
@@ -477,6 +478,11 @@ open class ToolExecutionEngine(private val context: Context) {
                 }
                 else -> "Error: Tool $name not found."
             }
+            com.example.voice.RafelLiveDiagnostics.lastToolStatus.value = if (PhoneControlManager.lastLaunchBalRestricted) {
+                "BAL_RESTRICTED: Enable Rafel Accessibility Service for background launches"
+            } else {
+                "$name: ${result.replace('\n', ' ').trim().take(120)}"
+            }
             activityHistory.recordToolExecutionAsync(
                 toolName = name,
                 rawResult = result,
@@ -488,6 +494,7 @@ open class ToolExecutionEngine(private val context: Context) {
             result
         } catch (e: Exception) {
             val err = "Error executing $name: ${e.message}"
+            com.example.voice.RafelLiveDiagnostics.lastToolStatus.value = "ERROR ($name): ${e.message ?: "execution failed"}"
             activityHistory.recordToolExecutionAsync(
                 toolName = name,
                 rawResult = err,

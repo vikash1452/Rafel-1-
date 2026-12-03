@@ -241,6 +241,8 @@ fun HomeScreen(
     val isMicMuted by RafelForegroundService.isMicMutedFlow.collectAsState()
     val visualizerAmplitude by RafelForegroundService.visualizerAmplitudeFlow.collectAsState()
     val serviceStarted by RafelForegroundService.isServiceRunningFlow.collectAsState()
+    val lastWebSocketError by com.example.voice.RafelLiveDiagnostics.lastWebSocketError.collectAsState()
+    val lastToolStatus by com.example.voice.RafelLiveDiagnostics.lastToolStatus.collectAsState()
     val cameraVisionManager = remember { CameraVisionManager.getInstance(context) }
     val isCameraVisionActive by cameraVisionManager.isVisionActiveFlow.collectAsState()
     val lastScannedQr by cameraVisionManager.lastScannedQrFlow.collectAsState()
@@ -1251,6 +1253,8 @@ fun HomeScreen(
                     voiceState = voiceStateFromService,
                     isMicMuted = isMicMuted,
                     visualizerAmplitude = visualizerAmplitude,
+                    lastWebSocketError = lastWebSocketError,
+                    lastToolStatus = lastToolStatus,
                     onNavigateToChat = onNavigateToChat,
                     onToggleMic = {
                         RafelForegroundService.activeService?.toggleMicMuted()
@@ -1597,6 +1601,8 @@ private fun VoiceControlSection(
     voiceState: RafelVoiceState,
     isMicMuted: Boolean,
     visualizerAmplitude: Float,
+    lastWebSocketError: String = "NONE",
+    lastToolStatus: String = "NONE",
     onNavigateToChat: () -> Unit,
     onToggleMic: () -> Unit,
     onStartRafel: () -> Unit,
@@ -1866,6 +1872,85 @@ private fun VoiceControlSection(
                 fontSize = 12.sp,
                 letterSpacing = 0.5.sp
             )
+        }
+
+        // Real-time WebSocket error pill when in ERROR state (visible without Logcat)
+        if (voiceState == RafelVoiceState.ERROR &&
+            lastWebSocketError.isNotBlank() &&
+            lastWebSocketError != "NONE"
+        ) {
+            val compactError = remember(lastWebSocketError) {
+                lastWebSocketError
+                    .replace("Gemini Live Error:", "")
+                    .replace("\n", " • ")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Surface(
+                color = Color(0xFF2B1215).copy(alpha = 0.92f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, Color(0xFFFF5252).copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp)
+                    .testTag("live_error_pill")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Warning,
+                        contentDescription = "Live Connection Error",
+                        tint = Color(0xFFFF8A80),
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = compactError,
+                        color = Color(0xFFFFCDD2),
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        // Last executed / denied / BAL-restricted tool status pill
+        if (lastToolStatus.isNotBlank() && lastToolStatus != "NONE") {
+            val isToolWarning = lastToolStatus.startsWith("DENIED", ignoreCase = true) ||
+                lastToolStatus.startsWith("ERROR", ignoreCase = true) ||
+                lastToolStatus.startsWith("BAL_RESTRICTED", ignoreCase = true)
+            Spacer(modifier = Modifier.height(6.dp))
+            Surface(
+                color = if (isToolWarning) {
+                    Color(0xFF281A10).copy(alpha = 0.92f)
+                } else {
+                    ColorGlassSurface
+                },
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (isToolWarning) ColorOrangeVibrant.copy(alpha = 0.6f) else ColorNeonCyan.copy(alpha = 0.35f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp)
+                    .testTag("last_tool_status_pill")
+            ) {
+                Text(
+                    text = lastToolStatus,
+                    color = if (isToolWarning) Color(0xFFFFCC80) else Color.White.copy(alpha = 0.85f),
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
         }
     }
 }

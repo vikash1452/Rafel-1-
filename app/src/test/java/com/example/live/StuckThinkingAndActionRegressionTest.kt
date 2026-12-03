@@ -407,6 +407,280 @@ class StuckThinkingAndActionRegressionTest {
         assertEquals("openInBrowser", browserOpen!!.first)
         assertEquals("https://example.com", browserOpen.second["url"]?.jsonPrimitive?.content)
         assertFalse(browserOpen.second.containsKey("urlOrQuery"))
+
+        val waFallback = sessionManager.mapSafeFallbackVoiceAction("WhatsApp par Rahul ko hello bhejo")
+        assertNotNull("Expected WhatsApp safe draft fallback mapping", waFallback)
+        assertEquals("sendWhatsAppMessage", waFallback!!.first)
+        assertEquals("Rahul", waFallback.second["contactName"]?.jsonPrimitive?.content)
+        assertEquals("hello", waFallback.second["message"]?.jsonPrimitive?.content)
+        assertEquals("false", waFallback.second["sendNow"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun testToolSafetyGate_PartialLiveTranscriptAuthorizationVsStrictTextTurns() {
+        // 1. Live streaming turn (turn_live_*) with partial transcript missing trailing verb -> ALLOWED
+        val executedIds = mutableSetOf<String>()
+        val partialWaLive = UserTurnContext(
+            userTurnId = "turn_live_101",
+            transcript = "WhatsApp par Rahul",
+            toolCallId = "call_live_wa_1",
+            executedToolCallIds = executedIds
+        )
+        assertTrue(
+            "Partial live WhatsApp turn must be allowed",
+            ToolSafetyGate.evaluate(
+                "sendWhatsAppMessage",
+                buildJsonObject {
+                    put("contactName", "Rahul")
+                    put("message", "hello")
+                },
+                partialWaLive
+            ).allowed
+        )
+
+        val partialYtLive = UserTurnContext("turn_live_102", "Arijit Singh", "call_live_yt_1")
+        assertTrue(
+            "Partial live YouTube turn must be allowed",
+            ToolSafetyGate.evaluate(
+                "searchYouTube",
+                buildJsonObject { put("query", "Arijit Singh") },
+                partialYtLive
+            ).allowed
+        )
+
+        val partialOpenLive = UserTurnContext("turn_live_103", "Instagram", "call_live_open_1")
+        assertTrue(
+            "Partial live openApp turn must be allowed",
+            ToolSafetyGate.evaluate(
+                "openApp",
+                buildJsonObject { put("appName", "Instagram") },
+                partialOpenLive
+            ).allowed
+        )
+
+        val partialCallLive = UserTurnContext("turn_live_104", "Rahul ko", "call_live_call_1")
+        assertTrue(
+            "Partial live call turn must be allowed",
+            ToolSafetyGate.evaluate(
+                "searchAndCallContact",
+                buildJsonObject { put("contactName", "Rahul") },
+                partialCallLive
+            ).allowed
+        )
+
+        val partialSmsLive = UserTurnContext("turn_live_105", "Amit ko", "call_live_sms_1")
+        assertTrue(
+            "Partial live SMS turn must be allowed",
+            ToolSafetyGate.evaluate(
+                "sendSms",
+                buildJsonObject {
+                    put("contactName", "Amit")
+                    put("message", "coming")
+                },
+                partialSmsLive
+            ).allowed
+        )
+
+        val partialComposeLive = UserTurnContext("turn_live_106", "Telegram par Priya", "call_live_comp_1")
+        assertTrue(
+            "Partial live composeMessage turn must be allowed",
+            ToolSafetyGate.evaluate(
+                "composeMessage",
+                buildJsonObject {
+                    put("platform", "Telegram")
+                    put("recipient", "Priya")
+                    put("message", "hi")
+                },
+                partialComposeLive
+            ).allowed
+        )
+
+        // Duplicate toolCallId on the same turn_live_* must STILL be denied
+        assertFalse(
+            "Duplicate toolCallId on turn_live_* must remain denied",
+            ToolSafetyGate.evaluate(
+                "sendWhatsAppMessage",
+                buildJsonObject {
+                    put("contactName", "Rahul")
+                    put("message", "hello")
+                },
+                partialWaLive
+            ).allowed
+        )
+
+        // 2. Greetings, casual statements, cancel commands, and pure app launches MUST STILL BE DENIED even on turn_live_*
+        assertFalse(
+            "Pure greeting on turn_live_* must be denied",
+            ToolSafetyGate.evaluate(
+                "sendWhatsAppMessage",
+                buildJsonObject {
+                    put("contactName", "Rahul")
+                    put("message", "hi")
+                },
+                UserTurnContext("turn_live_201", "what's up", "call_greet_1")
+            ).allowed
+        )
+        assertFalse(
+            "Casual statement on turn_live_* must be denied",
+            ToolSafetyGate.evaluate(
+                "searchAndCallContact",
+                buildJsonObject { put("contactName", "Rahul") },
+                UserTurnContext("turn_live_202", "Rahul ghar par hai", "call_casual_1")
+            ).allowed
+        )
+        assertFalse(
+            "Cancel command on turn_live_* must be denied",
+            ToolSafetyGate.evaluate(
+                "sendWhatsAppMessage",
+                buildJsonObject {
+                    put("contactName", "Rahul")
+                    put("message", "hi")
+                },
+                UserTurnContext("turn_live_203", "cancel", "call_cancel_1")
+            ).allowed
+        )
+        assertFalse(
+            "Pure app launch 'WhatsApp kholo' must be denied for sendWhatsAppMessage even on turn_live_*",
+            ToolSafetyGate.evaluate(
+                "sendWhatsAppMessage",
+                buildJsonObject {
+                    put("contactName", "Rahul")
+                    put("message", "")
+                },
+                UserTurnContext("turn_live_204", "WhatsApp kholo", "call_open_only_1")
+            ).allowed
+        )
+
+        // 3. Strict Chat / text / compat turns MUST STILL DENY incomplete transcripts without explicit action verb
+        assertFalse(
+            "text_* turn without verb must stay strictly denied",
+            ToolSafetyGate.evaluate(
+                "sendWhatsAppMessage",
+                buildJsonObject {
+                    put("contactName", "Rahul")
+                    put("message", "hello")
+                },
+                UserTurnContext("text_301", "WhatsApp par Rahul", "call_text_1")
+            ).allowed
+        )
+        assertFalse(
+            "turn_compat without verb must stay strictly denied",
+            ToolSafetyGate.evaluate(
+                "searchAndCallContact",
+                buildJsonObject { put("contactName", "Rahul") },
+                "Rahul ko"
+            ).allowed
+        )
+    }
+
+    @Test
+    fun testExpandedWhatsAppAndYouTubeAsrNormalization() {
+        // Standalone greetings must remain GREETING
+        assertEquals(AssistantIntent.GREETING, AssistantIntentRouter.classifyIntent("what's up").intent)
+        assertEquals(AssistantIntent.GREETING, AssistantIntentRouter.classifyIntent("whats up").intent)
+        assertEquals(AssistantIntent.GREETING, AssistantIntentRouter.classifyIntent("whatsup").intent)
+
+        // WhatsApp ASR homophones & Devanagari variants in messaging context
+        val waVariants = listOf(
+            "whats up par rahul ko hello bhejo",
+            "what's up me rahul ko hi bhejo",
+            "whatsup par rahul ko kal milte hain bhejo",
+            "व्हॉट्सऐप पर राहुल को हेलो भेजो",
+            "व्हॉट्सएप पर राहुल को हेलो भेजो",
+            "वट्सअप पर राहुल को हेलो भेजो",
+            "वाट्सअप पर राहुल को हेलो भेजो"
+        )
+        for (phrase in waVariants) {
+            val res = AssistantIntentRouter.classifyIntent(phrase)
+            assertEquals("Expected SEND_WHATSAPP for '$phrase'", AssistantIntent.SEND_WHATSAPP, res.intent)
+            assertTrue(
+                "ToolSafetyGate must allow '$phrase'",
+                ToolSafetyGate.evaluate(
+                    "sendWhatsAppMessage",
+                    buildJsonObject {
+                        put("contactName", "Rahul")
+                        put("message", "hello")
+                    },
+                    phrase
+                ).allowed
+            )
+        }
+
+        // YouTube ASR & Devanagari variants
+        val ytVariants = listOf(
+            "u tube par lofi beats",
+            "youtobe par arijit singh",
+            "युट्यूब पर अरिजीत सिंह",
+            "युट्युब पर भजन",
+            "यूटुब पर डीजे सॉन्ग"
+        )
+        for (phrase in ytVariants) {
+            val res = AssistantIntentRouter.classifyIntent(phrase)
+            assertEquals("Expected SEARCH_YOUTUBE for '$phrase'", AssistantIntent.SEARCH_YOUTUBE, res.intent)
+            assertTrue(
+                "ToolSafetyGate must allow '$phrase'",
+                ToolSafetyGate.evaluate(
+                    "searchYouTube",
+                    buildJsonObject { put("query", res.target ?: "music") },
+                    phrase
+                ).allowed
+            )
+        }
+    }
+
+    @Test
+    fun testLiveSessionManager_JsonErrorBeforeSetupRetriesMinimalSetupOnSameModel() {
+        val setupReady = CountDownLatch(1)
+
+        LocalTestWsServer(
+            scriptedToolCallJson = "",
+            onToolResponse = {},
+            rejectFirstSetupWithJsonError = true
+        ).use { server ->
+            val sessionManager = LiveSessionManager(
+                context = context,
+                toolEngine = ToolExecutionEngine(context),
+                onAudioOut = { _, _ -> },
+                onStateChange = { state ->
+                    if (state == RafelVoiceState.LISTENING && RafelLiveDiagnostics.setupComplete.value) {
+                        setupReady.countDown()
+                    }
+                }
+            )
+            sessionManager.wsEndpointOverride = "ws://127.0.0.1:${server.port}/ws/BidiGenerateContent"
+            sessionManager.startSession()
+
+            assertTrue("Expected minimal-setup fallback to reach setupComplete", setupReady.await(6, TimeUnit.SECONDS))
+            assertEquals(
+                "Must stay on active primary model during minimal-setup retry before switching models",
+                com.example.voice.VoiceConfig.GEMINI_LIVE_MODEL,
+                sessionManager.getActiveModel()
+            )
+            assertTrue("Expected 2 setup attempts (full + minimal fallback)", server.receivedSetupPayloads.size >= 2)
+            val firstSetup = server.receivedSetupPayloads[0]
+            val secondSetup = server.receivedSetupPayloads[1]
+            assertTrue("Initial setup should include thinkingConfig for 2.5 model", firstSetup.contains("\"thinkingConfig\""))
+            assertTrue("Initial setup should include googleSearch grounding tool", firstSetup.contains("\"googleSearch\""))
+            assertFalse("Minimal fallback setup must omit thinkingConfig", secondSetup.contains("\"thinkingConfig\""))
+            assertFalse("Minimal fallback setup must omit googleSearch tool", secondSetup.contains("\"googleSearch\""))
+            assertEquals("NONE", RafelLiveDiagnostics.lastWebSocketError.value)
+
+            sessionManager.stopSession()
+        }
+    }
+
+    @Test
+    fun testPhoneControlManager_LogsBalRestrictedDiagnosticWhenBackgroundedOnApi34Plus() {
+        ShadowLog.clear()
+        val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse("https://example.com"))
+        PhoneControlManager.startActivitySafe(context, intent)
+
+        assertTrue("Expected lastLaunchBalRestricted=true when Accessibility & overlays are off on API 36", PhoneControlManager.lastLaunchBalRestricted)
+        val balLogs = ShadowLog.getLogsForTag("RAFEL_BAL").map { it.msg }
+        assertTrue(
+            "Expected BAL_RESTRICTED diagnostic log, got: $balLogs",
+            balLogs.any { it.contains("BAL_RESTRICTED: Enable Rafel Accessibility Service for background launches") }
+        )
     }
 
     @Test
@@ -456,13 +730,15 @@ class StuckThinkingAndActionRegressionTest {
 
     private class LocalTestWsServer(
         private val scriptedToolCallJson: String,
-        private val onToolResponse: () -> Unit
+        private val onToolResponse: () -> Unit,
+        private val rejectFirstSetupWithJsonError: Boolean = false
     ) : Closeable {
         private val serverSocket = ServerSocket(0)
         val port: Int = serverSocket.localPort
         private val running = AtomicBoolean(true)
         private val executor = Executors.newCachedThreadPool()
         val connectionCount = AtomicInteger(0)
+        val receivedSetupPayloads = CopyOnWriteArrayList<String>()
         val receivedToolResponses = CopyOnWriteArrayList<String>()
         val receivedRealtimeInputs = CopyOnWriteArrayList<String>()
 
@@ -522,12 +798,23 @@ class StuckThinkingAndActionRegressionTest {
                 output.flush()
 
                 // Setup handshake
-                readWsFrame(input) ?: return
+                val setupFrame = readWsFrame(input) ?: return
+                receivedSetupPayloads.add(setupFrame)
+                if (rejectFirstSetupWithJsonError && receivedSetupPayloads.size == 1) {
+                    writeWsTextFrame(
+                        output,
+                        """{"error":{"code":400,"message":"Invalid setup field: thinkingConfig/googleSearch unsupported"}}"""
+                    )
+                    Thread.sleep(60)
+                    return
+                }
                 writeWsTextFrame(output, """{"setupComplete":{}}""")
                 Thread.sleep(30)
 
-                // Send scripted toolCall
-                writeWsTextFrame(output, scriptedToolCallJson)
+                // Send scripted toolCall if provided
+                if (scriptedToolCallJson.isNotBlank()) {
+                    writeWsTextFrame(output, scriptedToolCallJson)
+                }
 
                 while (running.get()) {
                     val frame = readWsFrame(input) ?: break

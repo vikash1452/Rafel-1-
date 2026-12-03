@@ -243,6 +243,12 @@ object ToolSafetyGate {
         val queryTarget = args["query"]?.jsonPrimitive?.content
             ?: semanticResult.target
 
+        val isLiveAudioTurn = userTurnId.startsWith("turn_live_")
+        val isBlockedLivePartialTranscript = semanticResult.intent == AssistantIntent.GREETING ||
+            semanticResult.intent == AssistantIntent.CANCEL_ACTION ||
+            semanticResult.intent == AssistantIntent.STOP_LISTENING ||
+            AssistantIntentRouter.isCasualConversationalText(rawTranscript)
+
         // 4. Strict Intent to Tool Matching (Default: UNKNOWN TOOL = DENY)
         val decision: ToolDecisionResult = when (toolName) {
             "searchAndCallContact" -> {
@@ -272,7 +278,10 @@ object ToolSafetyGate {
                     effectiveTarget.contains(intentTarget, ignoreCase = true) ||
                     intentTarget.contains(effectiveTarget, ignoreCase = true)
 
-                val isAllowed = isCallIntent && isValidTarget && targetsMatch
+                val allowPartialLiveCall = isLiveAudioTurn &&
+                    !isBlockedLivePartialTranscript &&
+                    semanticResult.intent != AssistantIntent.OPEN_APP
+                val isAllowed = (isCallIntent || allowPartialLiveCall) && isValidTarget && targetsMatch
                 ToolDecisionResult(
                     userTurnId = userTurnId,
                     transcript = rawTranscript,
@@ -281,23 +290,20 @@ object ToolSafetyGate {
                     requestedTool = toolName,
                     explicitAction = isAllowed,
                     target = if (isValidTarget) effectiveTarget else null,
-                    confidence = if (isAllowed) (matched?.confidence ?: semanticResult.confidence) else 0.30f,
+                    confidence = if (isAllowed) (matched?.confidence ?: if (allowPartialLiveCall) 0.90f else semanticResult.confidence) else 0.30f,
                     allowed = isAllowed,
-                    reason = if (isAllowed) "Explicit call action verb and valid contact target verified."
-                    else "Denied: Requires explicit call action verb (e.g., 'call', 'dial', 'phone', 'कॉल') matching contact '$effectiveTarget'."
+                    reason = if (isAllowed) {
+                        if (isCallIntent) "Explicit call action verb and valid contact target verified."
+                        else "Authorized from Gemini Live streaming audio turn for contact '$effectiveTarget'."
+                    } else "Denied: Requires explicit call action verb (e.g., 'call', 'dial', 'phone', 'कॉल') matching contact '$effectiveTarget'."
                 )
             }
 
             "sendWhatsAppMessage" -> {
                 val matched = matchingIntent(AssistantIntent.SEND_WHATSAPP)
-                val normalizedWaTranscript = lowerTranscript
-                    .replace("what's app", "whatsapp")
-                    .replace("what s app", "whatsapp")
-                    .replace("whats app", "whatsapp")
-                    .replace(Regex("\\b(?:whatapp|watsapp|whatsap|whtsapp|whatssapp|what\\s+app)\\b"), "whatsapp")
-                    .replace("व्हाट्स ऐप", "व्हाट्सएप")
+                val normalizedWaTranscript = AssistantIntentRouter.normalizeWhatsAppText(lowerTranscript)
                 val hasWhatsAppKeyword = listOf(
-                    "whatsapp", "व्हाट्सएप", "व्हाट्सऐप", "वॉट्सऐप", "वाट्सएप"
+                    "whatsapp", "व्हाट्सएप", "व्हाट्सऐप", "व्हॉट्सऐप", "व्हॉट्सएप", "वॉट्सऐप", "वाट्सएप", "वाट्सअप", "वट्सअप"
                 ).any { normalizedWaTranscript.contains(it) }
                 val whatsAppMessagingVerbs = listOf(
                     "message", "msg", "bhejo", "bhej", "karo", "kar do", "send",
@@ -319,7 +325,11 @@ object ToolSafetyGate {
                     ?: args["target"]?.jsonPrimitive?.content
                     ?: matched?.target
                     ?: semanticResult.target
-                val isAllowed = isWhatsAppIntent && !effectiveTarget.isNullOrBlank()
+                val allowPartialLiveWhatsApp = isLiveAudioTurn &&
+                    !isBlockedLivePartialTranscript &&
+                    !isPureAppLaunch &&
+                    !effectiveTarget.isNullOrBlank()
+                val isAllowed = (isWhatsAppIntent || allowPartialLiveWhatsApp) && !effectiveTarget.isNullOrBlank()
 
                 ToolDecisionResult(
                     userTurnId = userTurnId,
@@ -329,10 +339,12 @@ object ToolSafetyGate {
                     requestedTool = toolName,
                     explicitAction = isAllowed,
                     target = effectiveTarget,
-                    confidence = if (isAllowed) (matched?.confidence ?: semanticResult.confidence) else 0.35f,
+                    confidence = if (isAllowed) (matched?.confidence ?: if (allowPartialLiveWhatsApp) 0.90f else semanticResult.confidence) else 0.35f,
                     allowed = isAllowed,
-                    reason = if (isAllowed) "Explicit WhatsApp messaging intent verified for '$effectiveTarget'."
-                    else "Denied: Requires explicit request to send a WhatsApp message."
+                    reason = if (isAllowed) {
+                        if (isWhatsAppIntent) "Explicit WhatsApp messaging intent verified for '$effectiveTarget'."
+                        else "Authorized from Gemini Live streaming audio turn for WhatsApp target '$effectiveTarget'."
+                    } else "Denied: Requires explicit request to send a WhatsApp message."
                 )
             }
 
@@ -343,7 +355,14 @@ object ToolSafetyGate {
                     ?: args["target"]?.jsonPrimitive?.content
                     ?: matched?.target
                     ?: semanticResult.target
-                val isAllowed = isSmsIntent && !effectiveTarget.isNullOrBlank()
+                val isPureAppLaunch = semanticResult.intent == AssistantIntent.OPEN_APP &&
+                    listOf("sms", "message", "msg", "send", "bhejo", "bhej", "text", "मैसेज", "संदेश", "भेजो")
+                        .none { lowerTranscript.contains(it) }
+                val allowPartialLiveSms = isLiveAudioTurn &&
+                    !isBlockedLivePartialTranscript &&
+                    !isPureAppLaunch &&
+                    !effectiveTarget.isNullOrBlank()
+                val isAllowed = (isSmsIntent || allowPartialLiveSms) && !effectiveTarget.isNullOrBlank()
 
                 ToolDecisionResult(
                     userTurnId = userTurnId,
@@ -353,10 +372,12 @@ object ToolSafetyGate {
                     requestedTool = toolName,
                     explicitAction = isAllowed,
                     target = effectiveTarget,
-                    confidence = if (isAllowed) (matched?.confidence ?: semanticResult.confidence) else 0.35f,
+                    confidence = if (isAllowed) (matched?.confidence ?: if (allowPartialLiveSms) 0.90f else semanticResult.confidence) else 0.35f,
                     allowed = isAllowed,
-                    reason = if (isAllowed) "Explicit SMS messaging intent verified for '$effectiveTarget'."
-                    else "Denied: Requires explicit request to send an SMS message."
+                    reason = if (isAllowed) {
+                        if (isSmsIntent) "Explicit SMS messaging intent verified for '$effectiveTarget'."
+                        else "Authorized from Gemini Live streaming audio turn for SMS target '$effectiveTarget'."
+                    } else "Denied: Requires explicit request to send an SMS message."
                 )
             }
 
@@ -395,7 +416,14 @@ object ToolSafetyGate {
                     ?: args["target"]?.jsonPrimitive?.content
                     ?: matched?.target
                     ?: semanticResult.target
-                val isAllowed = matched != null && !effectiveTarget.isNullOrBlank()
+                val isPureAppLaunch = semanticResult.intent == AssistantIntent.OPEN_APP &&
+                    listOf("message", "msg", "send", "bhejo", "bhej", "likho", "draft", "मैसेज", "संदेश", "भेजो", "लिखो")
+                        .none { lowerTranscript.contains(it) }
+                val allowPartialLiveCompose = isLiveAudioTurn &&
+                    !isBlockedLivePartialTranscript &&
+                    !isPureAppLaunch &&
+                    !effectiveTarget.isNullOrBlank()
+                val isAllowed = (matched != null || allowPartialLiveCompose) && !effectiveTarget.isNullOrBlank()
 
                 ToolDecisionResult(
                     userTurnId = userTurnId,
@@ -405,10 +433,12 @@ object ToolSafetyGate {
                     requestedTool = toolName,
                     explicitAction = isAllowed,
                     target = effectiveTarget,
-                    confidence = if (isAllowed) (matched?.confidence ?: semanticResult.confidence) else 0.35f,
+                    confidence = if (isAllowed) (matched?.confidence ?: if (allowPartialLiveCompose) 0.90f else semanticResult.confidence) else 0.35f,
                     allowed = isAllowed,
-                    reason = if (isAllowed) "Explicit message compose intent verified for '$effectiveTarget'."
-                    else "Denied: Requires explicit message drafting request."
+                    reason = if (isAllowed) {
+                        if (matched != null) "Explicit message compose intent verified for '$effectiveTarget'."
+                        else "Authorized from Gemini Live streaming audio turn for compose target '$effectiveTarget'."
+                    } else "Denied: Requires explicit message drafting request."
                 )
             }
 
@@ -501,7 +531,10 @@ object ToolSafetyGate {
                     ?: args["packageName"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() }
                     ?: matchedOpen?.target
                     ?: appTarget
-                val isAllowed = (matchedOpen != null || (hasExplicitOpenVerb && !effectiveApp.isNullOrBlank())) &&
+                val allowPartialLiveOpen = isLiveAudioTurn &&
+                    !isBlockedLivePartialTranscript &&
+                    !effectiveApp.isNullOrBlank()
+                val isAllowed = (matchedOpen != null || (hasExplicitOpenVerb && !effectiveApp.isNullOrBlank()) || allowPartialLiveOpen) &&
                     !effectiveApp.isNullOrBlank()
 
                 ToolDecisionResult(
@@ -512,19 +545,18 @@ object ToolSafetyGate {
                     requestedTool = toolName,
                     explicitAction = isAllowed,
                     target = effectiveApp,
-                    confidence = if (isAllowed) (matchedOpen?.confidence ?: semanticResult.confidence) else 0.35f,
+                    confidence = if (isAllowed) (matchedOpen?.confidence ?: if (allowPartialLiveOpen) 0.90f else semanticResult.confidence) else 0.35f,
                     allowed = isAllowed,
-                    reason = if (isAllowed) "Explicit app launch verb verified for '$effectiveApp'."
-                    else "Denied: Requires explicit open verb ('open', 'launch', 'kholo', 'खोलो')."
+                    reason = if (isAllowed) {
+                        if (matchedOpen != null || hasExplicitOpenVerb) "Explicit app launch verb verified for '$effectiveApp'."
+                        else "Authorized from Gemini Live streaming audio turn to open '$effectiveApp'."
+                    } else "Denied: Requires explicit open verb ('open', 'launch', 'kholo', 'खोलो')."
                 )
             }
 
             "searchYouTube" -> {
                 val matchedYt = matchingIntent(AssistantIntent.SEARCH_YOUTUBE)
-                val normalizedYtTranscript = lowerTranscript
-                    .replace("you tube", "youtube")
-                    .replace(Regex("\\b(?:youtobe|utube|youtuve|yootube)\\b"), "youtube")
-                    .replace("यू ट्यूब", "यूट्यूब")
+                val normalizedYtTranscript = AssistantIntentRouter.normalizeYouTubeText(lowerTranscript)
                 val hasYtKeyword = normalizedYtTranscript.contains("youtube") ||
                     Regex("\\byt\\b").containsMatchIn(normalizedYtTranscript) ||
                     normalizedYtTranscript.contains("यूट्यूब")
@@ -549,7 +581,11 @@ object ToolSafetyGate {
                     hasYtKeyword &&
                     (ytActionVerbs.any { normalizedYtTranscript.contains(it) } || hasDirectYtQueryPreposition)
                 val effectiveQuery = args["query"]?.jsonPrimitive?.content ?: matchedYt?.target ?: queryTarget
-                val isAllowed = (matchedYt != null || hasCompoundYtSearch) && !effectiveQuery.isNullOrBlank()
+                val allowPartialLiveYt = isLiveAudioTurn &&
+                    !isBlockedLivePartialTranscript &&
+                    !isPureYtAppOpen &&
+                    !effectiveQuery.isNullOrBlank()
+                val isAllowed = (matchedYt != null || hasCompoundYtSearch || allowPartialLiveYt) && !effectiveQuery.isNullOrBlank()
 
                 ToolDecisionResult(
                     userTurnId = userTurnId,
@@ -559,10 +595,12 @@ object ToolSafetyGate {
                     requestedTool = toolName,
                     explicitAction = isAllowed,
                     target = effectiveQuery,
-                    confidence = if (isAllowed) (matchedYt?.confidence ?: 0.92f) else 0.40f,
+                    confidence = if (isAllowed) (matchedYt?.confidence ?: if (allowPartialLiveYt) 0.90f else 0.92f) else 0.40f,
                     allowed = isAllowed,
-                    reason = if (isAllowed) "Explicit YouTube search intent verified for query '$effectiveQuery'."
-                    else "Denied: Requires explicit request to search or play on YouTube."
+                    reason = if (isAllowed) {
+                        if (matchedYt != null || hasCompoundYtSearch) "Explicit YouTube search intent verified for query '$effectiveQuery'."
+                        else "Authorized from Gemini Live streaming audio turn for YouTube query '$effectiveQuery'."
+                    } else "Denied: Requires explicit request to search or play on YouTube."
                 )
             }
 

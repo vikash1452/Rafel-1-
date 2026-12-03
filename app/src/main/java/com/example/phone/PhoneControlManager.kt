@@ -110,12 +110,16 @@ class PhoneControlManager(private val context: Context) {
             return action.onConfirm()
         }
 
+        @Volatile
+        var lastLaunchBalRestricted: Boolean = false
+
         /**
          * Background-safe Activity launcher supporting AccessibilityService (BAL-exempt),
          * active foreground Activity priority, API 34+ BAL options, and PendingIntent fallback.
          * Returns false immediately on ActivityNotFoundException so callers can run clean fallbacks.
          */
         fun startActivitySafe(context: Context, intent: Intent): Boolean {
+            lastLaunchBalRestricted = false
             val launchIntent = Intent(intent).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
             }
@@ -158,9 +162,18 @@ class PhoneControlManager(private val context: Context) {
                 }
             }
 
-            // 4. Background / Foreground-Service launch path with API 34+ PendingIntent BAL opts + context fallback
+            // 4. Background / Foreground-Service launch path with API 34+ PendingIntent BAL opts + truthful BAL check
             return try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    val canDrawOverlays = runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
+                    val isBalRestricted = RafelAccessibilityService.instance == null && !canDrawOverlays
+                    if (isBalRestricted) {
+                        lastLaunchBalRestricted = true
+                        val balMsg = "BAL_RESTRICTED: Enable Rafel Accessibility Service for background launches"
+                        android.util.Log.w("RAFEL_BAL", balMsg)
+                        android.util.Log.w("RAFEL-DIAGNOSTIC", balMsg)
+                        com.example.voice.RafelLiveDiagnostics.lastToolStatus.value = balMsg
+                    }
                     val opts = ActivityOptions.makeBasic().apply {
                         setPendingIntentBackgroundActivityStartMode(
                             ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED

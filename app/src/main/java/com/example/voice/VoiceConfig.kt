@@ -57,10 +57,10 @@ object VoiceConfig {
     // from being misinterpreted as user speech while allowing snappy conversational turns
     const val POST_AI_SPEECH_ECHO_GUARD_MS = 220L
 
-    // Balanced Natural End-of-Speech silence timeout (460-520ms):
-    // Fast sub-second turnaround while letting the user pause naturally for breath mid-sentence
-    const val END_SILENCE_SHORT_UTTERANCE_MS = 520L
-    const val END_SILENCE_NORMAL_MS = 460L
+    // Natural End-of-Speech silence timeout (850-950ms):
+    // Prevents brief mid-command pauses ("WhatsApp par Rahul ko ... hello bhejo") from cutting utterances short
+    const val END_SILENCE_SHORT_UTTERANCE_MS = 950L
+    const val END_SILENCE_NORMAL_MS = 850L
 
     // Pre-buffer duration to capture starting consonants (~160ms = 4 chunks of 40ms)
     const val PRE_BUFFER_CHUNKS = 4

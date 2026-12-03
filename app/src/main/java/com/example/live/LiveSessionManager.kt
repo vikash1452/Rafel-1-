@@ -1113,16 +1113,14 @@ class LiveSessionManager(
         RafelLiveDiagnostics.setupComplete.value = false
         updateState(RafelVoiceState.WAITING_FOR_AI)
 
-        val usingAffectiveV1Alpha = wsEndpointOverride == null && !useV1BetaFallback && activeModelInUse.contains("2.5")
-        activeSessionUsesV1Alpha = usingAffectiveV1Alpha
-        val baseEndpoint = wsEndpointOverride ?: if (usingAffectiveV1Alpha) {
-            com.example.ai.router.AIModelRegistry.GEMINI_WS_ENDPOINT_V1ALPHA
-        } else {
-            com.example.ai.router.AIModelRegistry.GEMINI_WS_ENDPOINT
-        }
+        // Default primary Live connection to stable v1beta BidiGenerateContent endpoint
+        // to avoid v1alpha affective-dialog rejections on real Android devices.
+        val usingAffectiveV1Alpha = false
+        activeSessionUsesV1Alpha = false
+        val baseEndpoint = wsEndpointOverride ?: com.example.ai.router.AIModelRegistry.GEMINI_WS_ENDPOINT
         val sep = if (baseEndpoint.contains("?")) "&" else "?"
         val sanitizedEndpoint = "${baseEndpoint}${sep}key=[REDACTED]"
-        RafelLogger.logGeminiConnection("Connecting to Gemini Live API WebSocket (sessionId=$sessionId, affectiveV1Alpha=$usingAffectiveV1Alpha)...")
+        RafelLogger.logGeminiConnection("Connecting to Gemini Live API WebSocket v1beta (sessionId=$sessionId, minimalSetup=$useMinimalSetupFallback)...")
         val url = "${baseEndpoint}${sep}key=$apiKey"
         val request = Request.Builder().url(url).build()
 
@@ -1212,7 +1210,7 @@ class LiveSessionManager(
                         elapsedBeforeFailureMs = elapsedMs
                     )
                     val nextFallbackModel = fallbackDescriptor?.liveSetupModelName ?: when (activeModelInUse) {
-                        VoiceConfig.GEMINI_LIVE_MODEL -> com.example.ai.router.AIModelRegistry.MODEL_GEMINI_2_0_FLASH_LIVE_001
+                        VoiceConfig.GEMINI_LIVE_MODEL -> com.example.ai.router.AIModelRegistry.MODEL_GEMINI_2_0_FLASH_EXP
                         com.example.ai.router.AIModelRegistry.MODEL_GEMINI_2_0_FLASH_LIVE_001 -> com.example.ai.router.AIModelRegistry.MODEL_GEMINI_2_0_FLASH_EXP
                         else -> null
                     }
@@ -1375,7 +1373,7 @@ class LiveSessionManager(
                         elapsedBeforeFailureMs = elapsedMs
                     )
                     val nextFallbackModel = fallbackDescriptor?.liveSetupModelName ?: when (activeModelInUse) {
-                        VoiceConfig.GEMINI_LIVE_MODEL -> com.example.ai.router.AIModelRegistry.MODEL_GEMINI_2_0_FLASH_LIVE_001
+                        VoiceConfig.GEMINI_LIVE_MODEL -> com.example.ai.router.AIModelRegistry.MODEL_GEMINI_2_0_FLASH_EXP
                         com.example.ai.router.AIModelRegistry.MODEL_GEMINI_2_0_FLASH_LIVE_001 -> com.example.ai.router.AIModelRegistry.MODEL_GEMINI_2_0_FLASH_EXP
                         else -> null
                     }
@@ -1731,6 +1729,24 @@ PHONE TOOLS (SILENT & NATURAL):
                 RafelLogger.logError("Gemini Live server error ($errCode): $errMsg")
                 RafelLogger.logDiagnostic("Gemini Live server error ($errCode): $errMsg")
 
+                if (!isSetupComplete && !useMinimalSetupFallback && errCodeInt != 401 && errCodeInt != 403) {
+                    android.util.Log.w(
+                        "RAFEL-WS",
+                        "Model $activeModelInUse returned JSON error ($errCode: $errMsg) before setupComplete. Retrying with minimal setup (without googleSearch/thinkingConfig)..."
+                    )
+                    cancelConnectWatchdog()
+                    useMinimalSetupFallback = true
+                    try { webSocket?.close(1000, "Minimal setup fallback") } catch (_: Exception) {}
+                    webSocket = null
+                    isSetupComplete = false
+                    startSessionInternal(
+                        overrideModel = activeModelInUse,
+                        preserveFallbacks = true,
+                        resetRecoveryBudget = false
+                    )
+                    return
+                }
+
                 val elapsedBeforeFail = if (sessionConnectStartTimeMs.get() > 0L) {
                     (System.currentTimeMillis() - sessionConnectStartTimeMs.get()).coerceAtLeast(1L)
                 } else {
@@ -1745,9 +1761,14 @@ PHONE TOOLS (SILENT & NATURAL):
                         hasApiKey = getEffectiveApiKey().isNotBlank(),
                         elapsedBeforeFailureMs = elapsedBeforeFail
                     )
-                    if (fallbackDescriptor != null && fallbackDescriptor.liveSetupModelName != activeModelInUse) {
-                        android.util.Log.i("RAFEL-WS", "Auto-switching Live model from $activeModelInUse to ${fallbackDescriptor.liveSetupModelName} after server error ($errCode)...")
-                        reconnectSession("Server error fallback ($errCode)", overrideModel = fallbackDescriptor.liveSetupModelName)
+                    val nextModel = fallbackDescriptor?.liveSetupModelName ?: when (activeModelInUse) {
+                        VoiceConfig.GEMINI_LIVE_MODEL -> com.example.ai.router.AIModelRegistry.MODEL_GEMINI_2_0_FLASH_EXP
+                        com.example.ai.router.AIModelRegistry.MODEL_GEMINI_2_0_FLASH_LIVE_001 -> com.example.ai.router.AIModelRegistry.MODEL_GEMINI_2_0_FLASH_EXP
+                        else -> null
+                    }
+                    if (nextModel != null && nextModel != activeModelInUse) {
+                        android.util.Log.i("RAFEL-WS", "Auto-switching Live model from $activeModelInUse to $nextModel after server error ($errCode)...")
+                        reconnectSession("Server error fallback ($errCode)", overrideModel = nextModel)
                         return
                     }
                 }
@@ -1760,6 +1781,7 @@ PHONE TOOLS (SILENT & NATURAL):
             if (jsonMsg.containsKey("setupComplete") || jsonMsg.containsKey("setup_complete")) {
                 cancelConnectWatchdog()
                 isSetupComplete = true
+                RafelLiveDiagnostics.lastWebSocketError.value = "NONE"
                 val connectElapsedMs = if (sessionConnectStartTimeMs.get() > 0L) {
                     (System.currentTimeMillis() - sessionConnectStartTimeMs.get()).coerceAtLeast(1L)
                 } else {
@@ -2310,6 +2332,15 @@ PHONE TOOLS (SILENT & NATURAL):
             com.example.tools.AssistantIntent.SEARCH_YOUTUBE -> {
                 val query = intentResult.target?.takeIf { it.isNotBlank() } ?: return null
                 "searchYouTube" to buildJsonObject { put("query", query) }
+            }
+            com.example.tools.AssistantIntent.SEND_WHATSAPP -> {
+                val contact = intentResult.target?.takeIf { it.isNotBlank() } ?: return null
+                val msg = intentResult.secondaryData.orEmpty()
+                "sendWhatsAppMessage" to buildJsonObject {
+                    put("contactName", contact)
+                    put("message", msg)
+                    put("sendNow", false)
+                }
             }
             com.example.tools.AssistantIntent.DEVICE_CONTROL -> {
                 when (intentResult.target) {

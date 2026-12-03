@@ -92,7 +92,7 @@ object AssistantIntentRouter {
         "hello", "hi", "hey", "good afternoon", "good evening",
         "good night", "how are you", "how r u", "kya haal", "kaisa hai", "kaisi ho",
         "kaise ho", "are you there", "are you listening", "sun rahi ho", "sun rahe ho",
-        "what's up", "whats up", "kya chal raha", "namaste", "namaskar",
+        "what's up", "what s up", "whats up", "whatsup", "kya chal raha", "namaste", "namaskar",
         "kuch bolo", "bolo", "tell me a joke", "what can you do", "who are you",
         "kya ho raha hai", "suno", "rafel suno",
         // Devanagari greetings
@@ -126,7 +126,7 @@ object AssistantIntentRouter {
         "amazon", "flipkart", "spotify", "rule", "macro", "qr", "barcode", "whiteboard", "vibe",
         "browser", "auto reply", "autoreply", "group", "sos", "emergency",
         "composio", "compogio", "connect", "canet", "link",
-        "कॉल", "फोन", "फ़ोन", "डायल", "व्हाट्सएप", "व्हाट्सऐप", "खोलो", "सर्च", "भेजो", "लिखो", "चलाओ", "लगाओ",
+        "कॉल", "फोन", "फ़ोन", "डायल", "व्हाट्सएप", "व्हाट्सऐप", "व्हॉट्सऐप", "व्हॉट्सएप", "वट्सअप", "वाट्सअप", "खोलो", "सर्च", "भेजो", "लिखो", "चलाओ", "लगाओ",
         "अलार्म", "टाइमर", "रिमाइंडर", "नोट", "नोट्स", "ब्लूटूथ", "वाईफाई", "साइलेंट", "बैटरी", "स्टोरेज", "स्क्रॉल",
         "कैमरा", "ब्रीफिंग", "शेड्यूल", "क्लिपबोर्ड", "खर्च", "हिसाब", "ड्राइविंग",
         "नियम", "रूल", "मैक्रो", "क्यूआर", "व्हाइटबोर्ड", "ब्राउज़र", "ऑटो रिप्लाई", "ग्रुप", "एसओएस", "इमरजेंसी",
@@ -513,6 +513,22 @@ object AssistantIntentRouter {
         return nonActionPatterns.any { it.matches(clean) }
     }
 
+    internal fun isCasualConversationalText(userTranscript: String?): Boolean {
+        if (userTranscript.isNullOrBlank()) return false
+        val raw = Normalizer.normalize(userTranscript.trim(), Normalizer.Form.NFC)
+        val clean = raw.lowercase(Locale.ROOT)
+            .replace(Regex("[^a-z0-9\\u0900-\\u097F\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (isPureGreeting(clean) || isCasualStatement(clean)) return true
+        return clean.startsWith("call me ") || clean.contains(" call me ") ||
+            clean.startsWith("call me by ") ||
+            (clean.contains("mujhe ") && clean.contains("bulao")) ||
+            (clean.contains("मुझे ") && clean.contains("बुलाओ")) ||
+            clean.startsWith("mera naam ") || clean.contains("mera naam ") ||
+            clean.startsWith("मेरा नाम ") || clean.contains("मेरा नाम ")
+    }
+
     private fun extractNameFromCallMe(clean: String): String? {
         val pattern1 = Regex("(?:call me|mera naam|mujhe|मेरा नाम|मुझे)\\s+([a-zA-Z\\u0900-\\u097F]+)")
         val match = pattern1.find(clean)
@@ -589,23 +605,46 @@ object AssistantIntentRouter {
         return null
     }
 
-    private fun normalizeWhatsAppText(clean: String): String {
-        return clean
+    internal fun normalizeWhatsAppText(clean: String): String {
+        var result = clean
             .replace(Regex("\\bwhat\\s+s\\s+app\\b"), "whatsapp")
+            .replace(Regex("\\bwhat['’]s\\s+app\\b"), "whatsapp")
             .replace(Regex("\\bwhats\\s+app\\b"), "whatsapp")
             .replace(Regex("\\bwhat\\s+app\\b"), "whatsapp")
             .replace(Regex("\\b(?:whatapp|watsapp|whatsap|whtsapp|whatssapp)\\b"), "whatsapp")
             .replace("व्हाट्स ऐप", "व्हाट्सएप")
             .replace("व्हाट्सऐप", "व्हाट्सएप")
+            .replace("व्हॉट्सऐप", "व्हाट्सएप")
+            .replace("व्हॉट्सएप", "व्हाट्सएप")
             .replace("वॉट्सऐप", "व्हाट्सएप")
             .replace("वाट्सएप", "व्हाट्सएप")
+            .replace("वाट्सअप", "व्हाट्सएप")
+            .replace("वट्सअप", "व्हाट्सएप")
+
+        // Normalize ASR homophones ("what's up", "whats up", "whatsup") ONLY when combined
+        // with contact/message context so standalone greetings ("what's up", "whats up") remain GREETING.
+        val hasWhatsAppMessageContext =
+            Regex("\\b(?:par|pe|me|mein|ko|send|message|msg|text|bhejo|bhej|likho|likh|bol\\s+do|on|in|via|to|khol\\s+ke|kholke|kholkar|khol\\s+kar)\\b")
+                .containsMatchIn(result) ||
+                listOf("पर", "पे", "में", "को", "भेजो", "भेज", "मैसेज", "संदेश", "लिखो", "लिख", "खोल के", "खोलकर")
+                    .any { result.contains(it) }
+        if (hasWhatsAppMessageContext) {
+            result = result
+                .replace(Regex("\\bwhat(?:'s|’s|\\s+s|s)\\s+up\\b"), "whatsapp")
+                .replace(Regex("\\bwhatsup\\b"), "whatsapp")
+        }
+        return result
     }
 
-    private fun normalizeYouTubeText(clean: String): String {
+    internal fun normalizeYouTubeText(clean: String): String {
         return clean
             .replace(Regex("\\byou\\s+tube\\b"), "youtube")
+            .replace(Regex("\\bu\\s+tube\\b"), "youtube")
             .replace(Regex("\\b(?:youtobe|utube|youtuve|yootube)\\b"), "youtube")
             .replace("यू ट्यूब", "यूट्यूब")
+            .replace("युट्यूब", "यूट्यूब")
+            .replace("युट्युब", "यूट्यूब")
+            .replace("यूटुब", "यूट्यूब")
     }
 
     private fun matchWhatsAppMessaging(clean: String, raw: String): SemanticIntentResult? {
@@ -728,7 +767,10 @@ object AssistantIntentRouter {
             enPattern1.find(waClean)?.let {
                 val candidateTarget = it.groupValues[1].trim()
                 val openVerbTokens = listOf("khol", "open", "launch", "start", "chalu", "chalao", "खोल", "ओपन", "चालू", "चला")
-                if (openVerbTokens.none { token -> candidateTarget.contains(token) }) {
+                val hiBridgePrefixes = listOf("par ", "pe ", "me ", "mein ", "पर ", "पे ", "में ")
+                if (openVerbTokens.none { token -> candidateTarget.contains(token) } &&
+                    hiBridgePrefixes.none { prefix -> candidateTarget.startsWith(prefix) }
+                ) {
                     target = candidateTarget
                     if (it.groupValues.size > 2 && it.groupValues[2].isNotBlank()) {
                         message = it.groupValues[2].trim()

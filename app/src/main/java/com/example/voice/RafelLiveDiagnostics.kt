@@ -64,8 +64,9 @@ object RafelLiveDiagnostics {
     val streamMusicVolume = MutableStateFlow(0)
     val audioManagerMode = MutableStateFlow("NORMAL")
 
-    // ERRORS
+    // ERRORS & TOOL STATUS
     val lastWebSocketError = MutableStateFlow("NONE")
+    val lastToolStatus = MutableStateFlow("NONE")
     val lastJsonParsingError = MutableStateFlow("NONE")
     val lastAudioDecodingError = MutableStateFlow("NONE")
     val lastAudioTrackError = MutableStateFlow("NONE")

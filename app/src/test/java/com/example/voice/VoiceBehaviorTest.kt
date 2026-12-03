@@ -91,10 +91,10 @@ class VoiceBehaviorTest {
         assertTrue("Speech chunks must be forwarded", chunksSent > 0)
         assertFalse("Speech should not end while user is speaking", speechEnded)
 
-        // Step 2: User goes silent for 750ms
-        // With conversational timeout (500ms - 700ms), speechEnded must trigger
-        for (i in 0 until 18) {
+        // Step 2: User goes silent past END_SILENCE_SHORT_UTTERANCE_MS (950ms)
+        for (i in 0 until 28) {
             vad.processFrame(silenceBuffer, 640, isAiSpeaking = false)
+            if (speechEnded) break
             Thread.sleep(45) // Simulate real-time passage
         }
         assertTrue("Speech end must trigger promptly after silence timeout", speechEnded)
@@ -144,14 +144,14 @@ class VoiceBehaviorTest {
         }
 
         val silenceStart = System.currentTimeMillis()
-        while (!speechEnded && (System.currentTimeMillis() - silenceStart < 1000)) {
+        while (!speechEnded && (System.currentTimeMillis() - silenceStart < 1500)) {
             vad.processFrame(silenceBuffer, 640, isAiSpeaking = false)
             Thread.sleep(30)
         }
 
         val elapsedSilence = System.currentTimeMillis() - silenceStart
         assertTrue("Speech end must be triggered", speechEnded)
-        assertTrue("Speech end must trigger promptly in 280-650ms window (actual: ${elapsedSilence}ms)", elapsedSilence in 280..650)
+        assertTrue("Speech end must trigger in natural 750-1200ms pause window (actual: ${elapsedSilence}ms)", elapsedSilence in 750..1200)
     }
 
     @Test
